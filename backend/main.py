@@ -1,0 +1,299 @@
+"""FastAPI app: parse links, manage download tasks, stream progress over SSE."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import yt_dlp
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from downloader import (
+    BASE_DIR,
+    DOWNLOAD_DIR,
+    FFMPEG_LOCATION,
+    TERMINAL_STATUSES,
+    TaskManager,
+    build_preview,
+    parse_url,
+    partial_file,
+)
+
+app = FastAPI(title="Video Work API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+manager = TaskManager()
+
+
+class ParseRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=4096)
+    cookies_from_browser: str | None = None
+    referer: str | None = Field(default=None, max_length=2048)
+    user_agent: str | None = Field(default=None, max_length=1024)
+
+
+class CreateTaskRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=4096)
+    title: str | None = None
+    format_id: str | None = None
+    format_label: str | None = None
+    format_has_audio: bool = False
+    audio_only: bool = False
+    quality: str | None = None
+    audio_format: str | None = None
+    cookies_from_browser: str | None = None
+    referer: str | None = Field(default=None, max_length=2048)
+    user_agent: str | None = Field(default=None, max_length=1024)
+    concurrent_fragments: int | None = Field(default=None, ge=1, le=32)
+    hls_downloader: str | None = None
+
+
+ALLOWED_BROWSERS = {
+    "chrome",
+    "chromium",
+    "edge",
+    "firefox",
+    "brave",
+    "opera",
+    "vivaldi",
+    "whale",
+}
+QUALITY_PRESETS = {"2160p", "1440p", "1080p", "720p", "480p", "360p"}
+AUDIO_FORMATS = {"mp3", "m4a"}
+HLS_DOWNLOADERS = {"auto", "native", "ffmpeg"}
+
+
+def _normalize_browser(value: str | None) -> str | None:
+    if not value or value == "none":
+        return None
+    value = value.strip().lower()
+    if value not in ALLOWED_BROWSERS:
+        raise HTTPException(status_code=400, detail="不支持的浏览器 Cookie 来源")
+    return value
+
+
+def _normalize_quality(value: str | None) -> str | None:
+    if not value:
+        return None
+    if value not in QUALITY_PRESETS:
+        raise HTTPException(status_code=400, detail="不支持的画质预设")
+    return value
+
+
+def _normalize_audio_format(value: str | None) -> str | None:
+    if not value:
+        return None
+    if value not in AUDIO_FORMATS:
+        raise HTTPException(status_code=400, detail="不支持的音频格式")
+    return value
+
+
+def _normalize_hls_downloader(value: str | None) -> str | None:
+    if not value:
+        return None
+    value = value.strip().lower()
+    if value not in HLS_DOWNLOADERS:
+        raise HTTPException(status_code=400, detail="不支持的 HLS 下载器")
+    return value
+
+
+def _header_value(value: str | None) -> str | None:
+    if not value:
+        return None
+    return value.strip() or None
+
+
+def _check_url(url: str) -> str:
+    url = url.strip()
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="请输入有效的 http(s) 链接")
+    return url
+
+
+def _ffmpeg_path() -> str | None:
+    return FFMPEG_LOCATION
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    ffmpeg = _ffmpeg_path()
+    return {
+        "ok": True,
+        "yt_dlp": yt_dlp.version.__version__,
+        "ffmpeg": ffmpeg is not None,
+        "ffmpeg_path": ffmpeg,
+        "download_dir": str(DOWNLOAD_DIR),
+        "python": sys.version.split()[0],
+    }
+
+
+@app.post("/api/parse")
+async def parse(request: ParseRequest) -> dict[str, Any]:
+    url = _check_url(request.url)
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                parse_url,
+                url,
+                cookies_from_browser=_normalize_browser(
+                    request.cookies_from_browser
+                ),
+                referer=_header_value(request.referer),
+                user_agent=_header_value(request.user_agent),
+            ),
+            timeout=90,
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="解析超时，请检查网络或稍后重试")
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"解析失败：{exc}")
+
+
+@app.post("/api/tasks", status_code=201)
+def create_task(request: CreateTaskRequest) -> dict[str, Any]:
+    url = _check_url(request.url)
+    try:
+        task = manager.create(
+            url=url,
+            title=request.title,
+            format_id=request.format_id,
+            format_label=request.format_label,
+            format_has_audio=request.format_has_audio,
+            audio_only=request.audio_only,
+            quality=_normalize_quality(request.quality),
+            audio_format=_normalize_audio_format(request.audio_format),
+            cookies_from_browser=_normalize_browser(
+                request.cookies_from_browser
+            ),
+            referer=_header_value(request.referer),
+            user_agent=_header_value(request.user_agent),
+            concurrent_fragments=request.concurrent_fragments,
+            hls_downloader=_normalize_hls_downloader(request.hls_downloader),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return task.snapshot()
+
+
+@app.get("/api/tasks")
+def list_tasks() -> list[dict[str, Any]]:
+    return manager.list()
+
+
+@app.get("/api/tasks/{task_id}")
+def get_task(task_id: str) -> dict[str, Any]:
+    task = manager.get(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return task.snapshot()
+
+
+@app.delete("/api/tasks/{task_id}")
+def cancel_task(
+    task_id: str,
+    purge: bool = False,
+    delete_files: bool = True,
+) -> dict[str, bool]:
+    if purge:
+        try:
+            removed = manager.remove(task_id, delete_files=delete_files)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if not removed:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        return {"ok": True}
+    if not manager.cancel(task_id):
+        raise HTTPException(status_code=404, detail="任务不存在或已结束")
+    return {"ok": True}
+
+
+@app.get("/api/tasks/{task_id}/events")
+async def task_events(task_id: str) -> StreamingResponse:
+    task = manager.get(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    async def event_stream():
+        last: dict[str, Any] | None = None
+        while True:
+            snap = task.snapshot()
+            if snap != last:
+                yield f"data: {json.dumps(snap, ensure_ascii=False)}\n\n"
+                last = snap
+            if snap["status"] in TERMINAL_STATUSES:
+                break
+            await asyncio.sleep(0.25)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/api/tasks/{task_id}/file")
+def download_file(task_id: str) -> FileResponse:
+    task = manager.get(task_id)
+    if not task or not task.filepath:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    path = Path(task.filepath)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在或已被移动")
+    return FileResponse(path, filename=path.name)
+
+
+@app.get("/api/tasks/{task_id}/preview.mp4")
+async def task_preview(task_id: str) -> FileResponse:
+    task = manager.get(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    try:
+        path = await asyncio.wait_for(
+            asyncio.to_thread(build_preview, task), timeout=300
+        )
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="没有已下载的部分文件")
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="生成播放文件超时")
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"生成播放文件失败：{exc}")
+    return FileResponse(path, media_type="video/mp4")
+
+
+@app.get("/api/tasks/{task_id}/partial")
+def task_partial(task_id: str) -> FileResponse:
+    task = manager.get(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    path = partial_file(task)
+    if path is None or path.stat().st_size == 0:
+        raise HTTPException(status_code=404, detail="没有已下载的部分文件")
+    return FileResponse(
+        path,
+        filename=path.name,
+        media_type="application/octet-stream",
+    )
+
+
+# Serve the built frontend (single-process production mode).
+WEB_DIST = BASE_DIR.parent / "frontend" / "dist"
+if WEB_DIST.is_dir():
+    app.mount("/", StaticFiles(directory=WEB_DIST, html=True), name="web")

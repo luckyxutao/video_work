@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm --version)",
+      "Bash(where ffmpeg *)",
+      "Bash(mkdir *)",
+      "Read(//f/xunlei/**)",
+      "Bash(powershell -NoProfile -Command ' *)",
+      "Bash(\"E:/work/respo/video_work/backend/vendor/ffmpeg/bin/ffmpeg.exe\" -version)"
+    ]
+  }
+}

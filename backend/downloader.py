@@ -1,0 +1,813 @@
+"""yt-dlp wrapper: URL parsing, task queue, progress tracking."""
+
+from __future__ import annotations
+
+import glob
+import hashlib
+import os
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yt_dlp
+from yt_dlp.downloader import external as _ytdlp_external
+
+BASE_DIR = Path(__file__).resolve().parent
+DOWNLOAD_DIR = Path(
+    os.environ.get("VIDEO_WORK_DOWNLOAD_DIR", str(BASE_DIR / "downloads"))
+).expanduser().resolve()
+DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+def _find_ffmpeg() -> str | None:
+    """FFMPEG_LOCATION env var > bundled vendor/ffmpeg > system PATH."""
+    configured = os.environ.get("FFMPEG_LOCATION")
+    if configured:
+        candidate = Path(configured).expanduser()
+        if candidate.is_file():
+            return str(candidate)
+        if candidate.is_dir():
+            exe = candidate / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+            return str(exe) if exe.is_file() else str(candidate)
+        found = shutil.which(configured)
+        if found:
+            return found
+
+    exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    for root in (BASE_DIR / "vendor" / "ffmpeg", BASE_DIR.parent / "tools" / "ffmpeg"):
+        if root.is_dir():
+            matches = sorted(root.rglob(exe_name))
+            if matches:
+                return str(matches[0])
+
+    return shutil.which("ffmpeg")
+
+
+FFMPEG_LOCATION = _find_ffmpeg()
+
+TERMINAL_STATUSES = {"finished", "error", "cancelled"}
+
+QUALITY_HEIGHTS = {
+    "2160p": 2160,
+    "1440p": 1440,
+    "1080p": 1080,
+    "720p": 720,
+    "480p": 480,
+    "360p": 360,
+}
+AUDIO_FORMATS = {"mp3", "m4a"}
+HLS_DOWNLOADERS = {"auto", "native", "ffmpeg"}
+
+
+def _fmt_bytes(num: float | None) -> str:
+    if not num:
+        return "0B"
+    value = float(num)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024 or unit == "TiB":
+            return f"{value:.0f}{unit}" if unit == "B" else f"{value:.1f}{unit}"
+        value /= 1024
+    return f"{value:.1f}TiB"
+
+
+def _fmt_elapsed(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".flv", ".ts"}
+AUDIO_EXTS = {".mp3", ".m4a", ".opus", ".flac", ".wav", ".ogg", ".aac"}
+
+
+class DownloadCancelled(Exception):
+    """Raised inside yt-dlp hooks to abort a running download."""
+
+
+_download_ctx = threading.local()
+_OriginalPopen = _ytdlp_external.Popen
+
+
+class _TaskPopen(_OriginalPopen):  # type: ignore[misc,name-defined]
+    """Track child processes so pause can terminate ffmpeg immediately."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        task = getattr(_download_ctx, "task", None)
+        if task is not None:
+            task._proc = self
+
+    def wait(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return super().wait(*args, **kwargs)
+        finally:
+            task = getattr(_download_ctx, "task", None)
+            if task is not None and task._proc is self:
+                task._proc = None
+
+
+# FFmpegFD spawns ffmpeg directly and never calls our progress hooks,
+# so registering its Popen is the only way to make pause effective.
+_ytdlp_external.Popen = _TaskPopen
+
+
+def _clean_formats(info: dict[str, Any]) -> list[dict[str, Any]]:
+    cleaned: list[dict[str, Any]] = []
+    for f in info.get("formats") or []:
+        vcodec = f.get("vcodec")
+        acodec = f.get("acodec")
+        has_video = vcodec not in (None, "none")
+        has_audio = acodec not in (None, "none")
+        if not has_video and not has_audio:
+            continue
+
+        height = f.get("height")
+        resolution = f.get("resolution")
+        if not resolution and height:
+            resolution = f"{height}p"
+
+        cleaned.append(
+            {
+                "format_id": str(f.get("format_id")),
+                "ext": f.get("ext"),
+                "resolution": resolution,
+                "height": height,
+                "fps": f.get("fps"),
+                "vcodec": None if vcodec == "none" else vcodec,
+                "acodec": None if acodec == "none" else acodec,
+                "filesize": f.get("filesize") or f.get("filesize_approx"),
+                "tbr": f.get("tbr"),
+                "note": f.get("format_note"),
+                "has_video": has_video,
+                "has_audio": has_audio,
+            }
+        )
+
+    cleaned.sort(
+        key=lambda f: (f["has_video"], f["height"] or 0, f["tbr"] or 0),
+        reverse=True,
+    )
+    return cleaned
+
+
+def _apply_request_options(
+    opts: dict[str, Any],
+    *,
+    cookies_from_browser: str | None = None,
+    referer: str | None = None,
+    user_agent: str | None = None,
+) -> None:
+    if cookies_from_browser:
+        opts["cookiesfrombrowser"] = (cookies_from_browser,)
+    headers: dict[str, str] = {}
+    if referer:
+        headers["Referer"] = referer
+    if user_agent:
+        headers["User-Agent"] = user_agent
+    if headers:
+        opts["http_headers"] = headers
+
+
+def parse_url(
+    url: str,
+    *,
+    cookies_from_browser: str | None = None,
+    referer: str | None = None,
+    user_agent: str | None = None,
+) -> dict[str, Any]:
+    """Fetch metadata + available formats without downloading."""
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "noplaylist": True,
+    }
+    _apply_request_options(
+        opts,
+        cookies_from_browser=cookies_from_browser,
+        referer=referer,
+        user_agent=user_agent,
+    )
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+
+    if not info:
+        raise ValueError("无法解析该链接")
+
+    if info.get("_type") == "playlist":
+        entries = [e for e in info.get("entries") or [] if e]
+        if not entries:
+            raise ValueError("该链接不包含可下载的视频")
+        info = entries[0]
+
+    return {
+        "id": info.get("id"),
+        "title": info.get("title") or info.get("id") or url,
+        "thumbnail": info.get("thumbnail"),
+        "duration": info.get("duration"),
+        "uploader": info.get("uploader") or info.get("channel"),
+        "webpage_url": info.get("webpage_url") or url,
+        "is_live": bool(info.get("is_live")),
+        "formats": _clean_formats(info),
+    }
+
+
+@dataclass
+class Task:
+    id: str
+    url: str
+    format_id: str | None
+    format_label: str | None
+    format_has_audio: bool
+    audio_only: bool
+    quality: str | None = None
+    audio_format: str | None = None
+    cookies_from_browser: str | None = None
+    referer: str | None = None
+    user_agent: str | None = None
+    concurrent_fragments: int | None = None
+    hls_downloader: str | None = None
+    temp_key: str | None = None
+    has_partial: bool = False
+    partial_bytes: int = 0
+    started_at: float | None = None
+    _proc: Any = field(default=None, repr=False, compare=False, init=False)
+    title: str | None = None
+    status: str = "queued"  # queued | downloading | processing | finished | error | cancelled
+    percent: float = 0.0
+    speed: float | None = None
+    eta: int | None = None
+    downloaded_bytes: int = 0
+    total_bytes: int | None = None
+    filepath: str | None = None
+    error: str | None = None
+    created_at: float = field(default_factory=time.time)
+    cancel_requested: bool = False
+    logs: deque[str] = field(
+        default_factory=lambda: deque(maxlen=400), repr=False, compare=False
+    )
+    _log_lock: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False, init=False
+    )
+
+    def snapshot(self) -> dict[str, Any]:
+        path = Path(self.filepath) if self.filepath else None
+        return {
+            "id": self.id,
+            "url": self.url,
+            "title": self.title,
+            "format_label": self.format_label,
+            "audio_only": self.audio_only,
+            "status": self.status,
+            "percent": round(self.percent, 1),
+            "speed": self.speed,
+            "eta": self.eta,
+            "downloaded_bytes": self.downloaded_bytes,
+            "total_bytes": self.total_bytes,
+            "filename": path.name if path else None,
+            "has_file": bool(path and path.exists()),
+            "error": self.error,
+            "created_at": self.created_at,
+            "has_partial": self.has_partial,
+            "partial_bytes": self.partial_bytes,
+            "logs": self._logs_snapshot(),
+        }
+
+    def _logs_snapshot(self) -> list[str]:
+        with self._log_lock:
+            return list(self.logs)
+
+    def add_log(self, message: Any, level: str = "info") -> None:
+        text = str(message).strip()
+        if not text:
+            return
+        tag = {"warning": "WARN", "error": "ERROR"}.get(level)
+        prefix = f"{tag} " if tag else ""
+        stamp = time.strftime("%H:%M:%S")
+        with self._log_lock:
+            self.logs.append(f"[{stamp}] {prefix}{text}")
+
+
+class TaskLogger:
+    """Route yt-dlp output into the task's bounded log buffer."""
+
+    def __init__(self, task: Task) -> None:
+        self.task = task
+
+    def debug(self, message: Any) -> None:
+        self.task.add_log(message)
+
+    def info(self, message: Any) -> None:
+        self.task.add_log(message)
+
+    def warning(self, message: Any) -> None:
+        self.task.add_log(message, level="warning")
+
+    def error(self, message: Any) -> None:
+        self.task.add_log(message, level="error")
+
+
+def _resolve_output(ydl: yt_dlp.YoutubeDL, info: dict[str, Any]) -> Path:
+    """Find the final file after download / merge / audio extraction."""
+    candidates: list[Path] = []
+
+    for rd in info.get("requested_downloads") or []:
+        fp = rd.get("filepath")
+        if fp:
+            candidates.append(Path(fp))
+
+    try:
+        candidates.append(Path(ydl.prepare_filename(info)))
+    except Exception:
+        pass
+
+    expanded: list[Path] = []
+    for c in candidates:
+        expanded.append(c)
+        expanded.append(c.with_suffix(".mp3"))
+
+    for c in expanded:
+        if c.exists() and c.is_file():
+            return c
+
+    # Fallback: newest file that contains the video id.
+    video_id = str(info.get("id") or "")
+    if video_id:
+        matches = [
+            p
+            for p in DOWNLOAD_DIR.glob(f"*{glob.escape(video_id)}*")
+            if p.is_file()
+            and p.suffix.lower() in (VIDEO_EXTS | AUDIO_EXTS)
+        ]
+        if matches:
+            matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            return matches[0]
+
+    raise RuntimeError("下载已完成，但未找到输出文件")
+
+
+PREVIEW_NAME = "preview.mp4"
+_preview_lock = threading.Lock()
+
+
+def partial_file(task: Task) -> Path | None:
+    """Largest unfinished file of a task (excluding resume state / previews)."""
+    if not task.temp_key:
+        return None
+    temp_dir = DOWNLOAD_DIR / f".tmp-{task.temp_key}"
+    if not temp_dir.is_dir():
+        return None
+    candidates = [
+        path
+        for path in temp_dir.rglob("*")
+        if path.is_file()
+        and not path.name.endswith(".ytdl")
+        and path.name != PREVIEW_NAME
+    ]
+    if not candidates:
+        return None
+    try:
+        return max(candidates, key=lambda path: path.stat().st_size)
+    except OSError:
+        return None
+
+
+def build_preview(task: Task) -> Path:
+    """Remux the unfinished file into a playable MP4."""
+    partial = partial_file(task)
+    if partial is None or partial.stat().st_size == 0:
+        raise FileNotFoundError("没有已下载的部分文件")
+
+    preview = partial.parent / PREVIEW_NAME
+    if (
+        preview.is_file()
+        and preview.stat().st_size > 0
+        and preview.stat().st_mtime >= partial.stat().st_mtime
+    ):
+        return preview
+
+    if FFMPEG_LOCATION:
+        candidate = Path(FFMPEG_LOCATION)
+        ffmpeg = str(candidate / "ffmpeg.exe") if candidate.is_dir() else str(candidate)
+    else:
+        ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("未找到 ffmpeg")
+
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-i",
+        str(partial),
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        str(preview),
+    ]
+    with _preview_lock:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+        )
+    if result.returncode != 0 or not preview.is_file():
+        tail = (result.stderr or "").strip().splitlines()[-6:]
+        raise RuntimeError("；".join(tail) or "ffmpeg 无法读取未完成文件")
+    return preview
+
+
+def _download_key(task: Task) -> str:
+    """Stable key so the same URL + format resumes in the same temp dir."""
+    if task.audio_only:
+        selector = f"audio-{task.audio_format or 'mp3'}"
+    elif task.quality:
+        selector = task.quality
+    elif task.format_id:
+        selector = f"format-{task.format_id}"
+    else:
+        selector = "best"
+    raw = f"{task.url}|{selector}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+class TaskManager:
+    def __init__(self, max_workers: int = 2) -> None:
+        self._tasks: dict[str, Task] = {}
+        self._active_keys: dict[str, str] = {}
+        self._lock = threading.Lock()
+        self._executor = ThreadPoolExecutor(
+            max_workers=max_workers, thread_name_prefix="ytdlp"
+        )
+
+    def create(
+        self,
+        *,
+        url: str,
+        title: str | None,
+        format_id: str | None,
+        format_label: str | None,
+        format_has_audio: bool,
+        audio_only: bool,
+        quality: str | None = None,
+        audio_format: str | None = None,
+        cookies_from_browser: str | None = None,
+        referer: str | None = None,
+        user_agent: str | None = None,
+        concurrent_fragments: int | None = None,
+        hls_downloader: str | None = None,
+    ) -> Task:
+        task = Task(
+            id=uuid.uuid4().hex[:12],
+            url=url,
+            title=title,
+            format_id=format_id,
+            format_label=format_label,
+            format_has_audio=format_has_audio,
+            audio_only=audio_only,
+            quality=quality,
+            audio_format=audio_format,
+            cookies_from_browser=cookies_from_browser,
+            referer=referer,
+            user_agent=user_agent,
+            concurrent_fragments=concurrent_fragments,
+            hls_downloader=hls_downloader,
+        )
+        task.temp_key = _download_key(task)
+        with self._lock:
+            if task.temp_key in self._active_keys:
+                raise ValueError("相同链接和格式的任务正在下载中，请等待完成")
+            self._active_keys[task.temp_key] = task.id
+            self._tasks[task.id] = task
+        self._executor.submit(self._run, task)
+        return task
+
+    def get(self, task_id: str) -> Task | None:
+        return self._tasks.get(task_id)
+
+    def list(self) -> list[dict[str, Any]]:
+        with self._lock:
+            tasks = sorted(
+                self._tasks.values(), key=lambda t: t.created_at, reverse=True
+            )
+        return [t.snapshot() for t in tasks]
+
+    def cancel(self, task_id: str) -> bool:
+        task = self._tasks.get(task_id)
+        if not task or task.status in TERMINAL_STATUSES:
+            return False
+        task.cancel_requested = True
+        if task.status == "queued":
+            task.status = "cancelled"
+        proc = task._proc
+        if proc is not None:
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001 - process may have just exited
+                pass
+        return True
+
+    def remove(self, task_id: str, delete_files: bool = True) -> bool:
+        task = self._tasks.get(task_id)
+        if not task:
+            return False
+        if task.status not in TERMINAL_STATUSES:
+            raise ValueError("任务仍在进行中，请先暂停")
+        with self._lock:
+            self._tasks.pop(task_id, None)
+        if delete_files and task.temp_key:
+            shutil.rmtree(
+                DOWNLOAD_DIR / f".tmp-{task.temp_key}", ignore_errors=True
+            )
+        return True
+
+    def _run(self, task: Task) -> None:
+        try:
+            self._download(task)
+        except Exception as exc:  # noqa: BLE001 - surface any yt-dlp failure to UI
+            if task.cancel_requested or isinstance(exc, DownloadCancelled):
+                task.status = "cancelled"
+                task.add_log(
+                    "任务已暂停，未完成的文件可用于续传", level="warning"
+                )
+            else:
+                task.status = "error"
+                task.error = str(exc) or exc.__class__.__name__
+                task.add_log(task.error, level="error")
+        finally:
+            if task.temp_key:
+                with self._lock:
+                    if self._active_keys.get(task.temp_key) == task.id:
+                        self._active_keys.pop(task.temp_key, None)
+
+    def _format_selector(self, task: Task) -> str:
+        if task.quality:
+            height = QUALITY_HEIGHTS.get(task.quality)
+            if height:
+                return f"bv*[height<={height}]+ba/b[height<={height}]/b"
+            return "bv*+ba/b"
+        if not task.format_id:
+            return "bv*+ba/b"
+        fid = task.format_id
+        if task.format_has_audio:
+            return f"{fid}/bv*+ba/b"
+        return f"{fid}+bestaudio/{fid}/bv*+ba/b"
+
+    def _download(self, task: Task) -> None:
+        if task.cancel_requested:
+            task.status = "cancelled"
+            return
+
+        task.status = "downloading"
+        task.started_at = time.time()
+        task.add_log(f"开始处理：{task.url}")
+
+        def capture_info(
+            info: dict[str, Any], *, incomplete: bool = False
+        ) -> None:
+            if not task.title and info.get("title"):
+                task.title = info["title"]
+            try:
+                total = info.get("filesize") or info.get("filesize_approx")
+                if total and not task.total_bytes:
+                    task.total_bytes = int(total)
+            except (TypeError, ValueError):
+                pass
+            return None
+
+        last_progress_log = 0.0
+        last_hook_at = {"value": 0.0}
+
+        def progress_hook(d: dict[str, Any]) -> None:
+            nonlocal last_progress_log
+            if task.cancel_requested:
+                raise DownloadCancelled()
+            last_hook_at["value"] = time.time()
+            info_dict = d.get("info_dict") or {}
+            if not task.title and info_dict.get("title"):
+                task.title = info_dict["title"]
+            status = d.get("status")
+            if status == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate")
+                downloaded = d.get("downloaded_bytes") or 0
+                task.downloaded_bytes = downloaded
+                task.total_bytes = total
+                task.percent = min(100.0, downloaded / total * 100) if total else 0.0
+                task.speed = d.get("speed")
+                task.eta = d.get("eta")
+                task.status = "downloading"
+
+                now = time.time()
+                if now - last_progress_log >= 2:
+                    last_progress_log = now
+                    details = []
+                    if total:
+                        details.append(
+                            f"{task.percent:.1f}% "
+                            f"({_fmt_bytes(downloaded)}/{_fmt_bytes(total)})"
+                        )
+                    else:
+                        details.append(_fmt_bytes(downloaded))
+                    if task.speed:
+                        details.append(f"{_fmt_bytes(task.speed)}/s")
+                    elapsed = now - (task.started_at or now)
+                    details.append(f"已用 {_fmt_elapsed(elapsed)}")
+                    if task.eta is not None:
+                        details.append(f"ETA {task.eta}s")
+                    frag_index = d.get("fragment_index")
+                    frag_count = d.get("fragment_count")
+                    if frag_index is not None and frag_count:
+                        details.append(f"分片 {frag_index}/{frag_count}")
+                    task.add_log("[download] " + " · ".join(details))
+            elif status == "finished":
+                task.percent = 100.0
+                task.status = "processing"
+
+        def postprocessor_hook(d: dict[str, Any]) -> None:
+            if task.cancel_requested:
+                raise DownloadCancelled()
+            if d.get("status") == "started":
+                task.status = "processing"
+                name = d.get("postprocessor") or "ffmpeg"
+                task.add_log(f"后处理：{name}")
+
+        temp_dir = DOWNLOAD_DIR / f".tmp-{task.temp_key}"
+        resumed = temp_dir.is_dir() and any(
+            path.is_file() for path in temp_dir.rglob("*")
+        )
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        if resumed:
+            task.add_log("发现未完成的文件，将尝试续传")
+
+        opts: dict[str, Any] = {
+            "outtmpl": "%(title)s [%(id)s].%(ext)s",
+            "paths": {"home": str(DOWNLOAD_DIR), "temp": str(temp_dir)},
+            "trim_file_name": 150,
+            "noplaylist": True,
+            "windowsfilenames": True,
+            "retries": 3,
+            "quiet": True,
+            "noprogress": True,
+            "no_warnings": False,
+            "verbose": True,
+            "logger": TaskLogger(task),
+            "match_filter": capture_info,
+            "progress_hooks": [progress_hook],
+            "postprocessor_hooks": [postprocessor_hook],
+        }
+        _apply_request_options(
+            opts,
+            cookies_from_browser=task.cookies_from_browser,
+            referer=task.referer,
+            user_agent=task.user_agent,
+        )
+        if task.concurrent_fragments and task.concurrent_fragments > 1:
+            opts["concurrent_fragment_downloads"] = task.concurrent_fragments
+        if task.hls_downloader == "native":
+            opts["hls_prefer_native"] = True
+        elif task.hls_downloader == "ffmpeg":
+            opts["hls_prefer_native"] = False
+        if FFMPEG_LOCATION:
+            opts["ffmpeg_location"] = FFMPEG_LOCATION
+
+        if task.audio_only:
+            codec = task.audio_format if task.audio_format in AUDIO_FORMATS else "mp3"
+            opts["format"] = "bestaudio/best"
+            opts["postprocessors"] = [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": codec,
+                    "preferredquality": "192" if codec == "mp3" else "0",
+                }
+            ]
+        else:
+            opts["format"] = self._format_selector(task)
+
+        task.add_log(f"格式：{opts.get('format')}")
+        task.add_log(f"输出目录：{DOWNLOAD_DIR}")
+        if task.cookies_from_browser:
+            task.add_log(f"浏览器 Cookie：{task.cookies_from_browser}")
+        if task.referer or task.user_agent:
+            task.add_log("已设置自定义请求头（Referer / User-Agent）")
+        if task.concurrent_fragments and task.concurrent_fragments > 1:
+            task.add_log(f"并发分片：{task.concurrent_fragments}")
+        if task.hls_downloader == "native":
+            task.add_log("HLS 下载器：原生（多分片并发）")
+        elif task.hls_downloader == "ffmpeg":
+            task.add_log("HLS 下载器：ffmpeg（单连接）")
+
+        # yt-dlp's ffmpeg downloader does not report progress through hooks.
+        # Watch the temp directory size so the UI still sees live progress.
+        stop_ticker = threading.Event()
+
+        def progress_ticker() -> None:
+            try:
+                last_size = sum(
+                    path.stat().st_size
+                    for path in temp_dir.rglob("*")
+                    if path.is_file()
+                )
+            except OSError:
+                last_size = 0
+            last_time = time.monotonic()
+            while not stop_ticker.wait(1.0):
+                if task.status != "downloading":
+                    continue
+                if time.time() - last_hook_at["value"] < 2.5:
+                    continue
+                try:
+                    size = sum(
+                        path.stat().st_size
+                        for path in temp_dir.rglob("*")
+                        if path.is_file()
+                    )
+                except OSError:
+                    continue
+                now = time.monotonic()
+                if size == last_size:
+                    last_time = now
+                    continue
+                if size < last_size:
+                    # ffmpeg restarted and truncated the partial file.
+                    last_size = size
+                    last_time = now
+                    continue
+                elapsed = max(0.001, now - last_time)
+                speed = (size - last_size) / elapsed
+                task.downloaded_bytes = size
+                task.partial_bytes = size
+                total = task.total_bytes
+                if total:
+                    task.percent = min(100.0, size / total * 100)
+                    size_part = (
+                        f"{task.percent:.1f}% "
+                        f"({_fmt_bytes(size)}/{_fmt_bytes(total)})"
+                    )
+                else:
+                    size_part = _fmt_bytes(size)
+                task.add_log(
+                    f"[download] {size_part} · {_fmt_bytes(speed)}/s"
+                    f" · 已用 {_fmt_elapsed(now - (task.started_at or now))}"
+                )
+                last_size = size
+                last_time = now
+
+        ticker = threading.Thread(
+            target=progress_ticker,
+            name=f"progress-{task.id}",
+            daemon=True,
+        )
+        ticker.start()
+
+        succeeded = False
+        _download_ctx.task = task
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(task.url, download=True)
+                if not info:
+                    raise RuntimeError("下载失败：未获取到视频信息")
+                if info.get("_type") == "playlist":
+                    entries = [e for e in info.get("entries") or [] if e]
+                    if not entries:
+                        raise RuntimeError("该链接不包含可下载的视频")
+                    info = entries[0]
+
+                task.title = info.get("title") or task.title
+                task.filepath = str(_resolve_output(ydl, info))
+            succeeded = True
+        finally:
+            _download_ctx.task = None
+            stop_ticker.set()
+            ticker.join(timeout=2)
+            partial = partial_file(task)
+            keep_partial = not succeeded and partial is not None
+            if not keep_partial:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                task.has_partial = False
+                task.partial_bytes = 0
+            else:
+                task.has_partial = True
+                try:
+                    task.partial_bytes = partial.stat().st_size
+                except OSError:
+                    task.partial_bytes = 0
+                task.add_log(
+                    "未完成的文件已保留，可播放已下载部分，"
+                    "或重新添加相同链接和格式续传",
+                    level="warning",
+                )
+
+        task.percent = 100.0
+        task.status = "finished"
+        task.add_log(f"下载完成：{Path(task.filepath).name}")

@@ -1,0 +1,146 @@
+# Video Work
+
+React + FastAPI + yt-dlp 的网页版视频下载工具。
+
+```
+浏览器 ──/api（REST + SSE）──> FastAPI ──> yt-dlp（Python 库）──> downloads/
+```
+
+## 功能
+
+- 粘贴链接解析：标题、缩略图、时长、上传者、可用格式
+- 画质预设：自动最佳 / 4K / 2K / 1080p / 720p / 480p / 360p
+- 仅音频：MP3 192kbps / M4A 最佳质量
+- 手动选择具体格式（分辨率、帧率、编码、文件大小）
+- 浏览器 Cookie（Chrome / Edge / Firefox / Brave）+ 自定义 Referer / User-Agent
+- HLS 下载器选择（自动 / 原生多分片 / ffmpeg）与分片并发数（1–32）
+- 任务队列、实时进度 / 速度 / ETA、取消任务、保存文件
+- 断点续传：暂停后保留临时文件，重新添加相同链接和格式会自动续传
+- 暂停后可播放已下载部分（后端用 ffmpeg 将临时文件 remux 成可播放 MP4），也可下载原始部分文件
+- 实时 yt-dlp 日志面板（下载时自动展开，可复制）
+- 自动识别便携版 ffmpeg
+
+## 目录
+
+```
+backend/     FastAPI + yt-dlp 封装
+  main.py        接口路由、SSE 进度
+  downloader.py  解析、任务队列、下载
+frontend/    Vite + React + TS + Tailwind + shadcn/ui
+```
+
+## 1. 安装后端
+
+```bash
+cd backend
+python -m venv .venv
+source .venv/Scripts/activate        # Git Bash（PowerShell 用 .venv\Scripts\Activate.ps1）
+pip install -r requirements.txt
+```
+
+## 2. 安装前端依赖
+
+```bash
+cd frontend
+npm install
+```
+
+依赖版本已在 `package.json` 中声明（React 19 + Vite 6 + Tailwind 4 + Radix）。
+想升级到更新的大版本时自行调整即可，shadcn 组件都已在 `src/components/ui/` 里，不依赖 CLI 生成。
+
+## 3. 开发模式
+
+终端 A：
+
+```bash
+cd backend
+.venv/Scripts/python.exe -m uvicorn main:app --reload \
+  --reload-exclude downloads --reload-exclude .venv --port 8000
+```
+
+终端 B：
+
+```bash
+cd frontend
+npm run dev
+```
+
+打开 http://localhost:5173 。Vite 会把 `/api` 代理到 8000 端口。
+
+## 4. 生产模式（单进程）
+
+```bash
+cd frontend && npm run build
+cd ../backend && .venv/Scripts/python.exe -m uvicorn main:app --port 8000
+```
+
+打开 http://127.0.0.1:8000 —— FastAPI 会自动托管 `frontend/dist`。
+
+## ffmpeg
+
+合并高清视频（视频流 + 音频流）和导出 MP3 都需要 ffmpeg。
+
+本项目已内置便携版，放在 `backend/vendor/ffmpeg/bin/`，后端启动时自动识别，无需配置 PATH。
+查找顺序：
+
+1. `FFMPEG_LOCATION` 环境变量（可指向 `ffmpeg.exe` 或其所在目录）
+2. `backend/vendor/ffmpeg/`（已内置）
+3. 系统 PATH
+
+换版本时直接替换 `backend/vendor/ffmpeg/bin/` 下的可执行文件即可。
+
+## 环境变量
+
+| 变量 | 说明 | 默认 |
+| --- | --- | --- |
+| `VIDEO_WORK_DOWNLOAD_DIR` | 下载目录 | `backend/downloads` |
+| `FFMPEG_LOCATION` | ffmpeg 路径或目录 | 从 PATH 查找 |
+
+## 接口
+
+```
+GET    /api/health               运行状态（yt-dlp 版本、ffmpeg 是否可用）
+POST   /api/parse                解析链接，返回元数据 + 格式列表
+POST   /api/tasks                创建下载任务
+GET    /api/tasks                任务列表
+GET    /api/tasks/{id}/events    SSE 实时进度
+GET    /api/tasks/{id}/file      下载成品文件
+DELETE /api/tasks/{id}           取消任务
+```
+
+## 断点续传
+
+- 取消、网络中断、下载失败时，未完成文件会保留在 `backend/downloads/.tmp-<hash>/`，不会删除。
+- 暂停/失败的任务卡片会显示「播放已下载部分」和「保存原始部分」。播放时后端用 ffmpeg 把临时文件 remux 成 `preview.mp4`，浏览器可直接播放；HEVC 等浏览器不支持的编码建议用 VLC 打开下载的原始部分。
+- 重新添加**相同链接和相同格式**的任务会自动尝试续传；HTTP 通过 Range，原生 HLS 通过 `.ytdl` 与分片状态文件。
+- 同一链接 + 格式同一时间只允许一个任务，重复提交会返回 409。
+- 「暂停」会立即终止 yt-dlp / ffmpeg 子进程；任务卡片上的「删除」会移除记录并清除临时文件（有未完成文件时会先确认）。
+- 如果后端重启前的任务卡在下载中，重启后端即可清空内存中的任务锁。
+- ffmpeg 下载器（直播、强制 ffmpeg）不支持续传，重试会从头开始。
+- 成功完成后临时目录自动清理；确认不需要续传时可以手动删除 `downloads/.tmp-*` 目录。
+
+## Cookie 说明
+
+- 解析和下载都会带上高级选项里的 Cookie / Referer / User-Agent。
+- Chrome 新版在 Windows 上有 App-Bound Encryption 限制，读取失败时可以改用 Edge / Firefox，或关闭 Chrome 后重试。
+- Cookie 只在本机由 yt-dlp 读取，不经过任何服务器。
+
+## 下载速度
+
+- yt-dlp 原生的 HLS 下载器支持分片并发，默认并发数是 1；高级选项里调到 8–16 通常能显著提升 VOD m3u8 的下载速度。
+- ffmpeg 下载器是单连接顺序拉流，速度通常接近实时（日志里 `speed=1.0x` 左右）；原生下载失败时再切到 ffmpeg。
+- 直播流 yt-dlp 会强制使用 ffmpeg，速度受直播实时性限制，无法超过 1x。
+- ytdlp.online 这类服务在服务器端下载，网络线路和缓存与本地直连不同；如果本地路由被 CDN 单连接限速，提高分片并发或走代理会更有效。
+
+## 说明
+
+- 任务卡片里的「日志」面板实时显示 yt-dlp 输出，最多保留最近 400 行，可一键复制。
+- 原生下载时每 2 秒输出一条进度日志，格式类似
+  `[download] 42.3% (352.5MiB/800.0MiB) · 8.2MiB/s · 已用 00:42 · ETA 42s · 分片 12/35`。
+- yt-dlp 的 ffmpeg 下载器不提供进度回调，后端改为监视临时文件大小，每秒输出
+  `[download] 3.5MiB · 1.2MiB/s · 已用 00:12`；能拿到总大小时会改为
+  `[download] 42.3% (3.5MiB/8.2MiB) · 1.2MiB/s · 已用 00:12`。
+- 日志可能包含带签名的临时链接等请求细节，只在本地页面显示。
+- 任务队列在内存中，重启后端后丢失（已下载文件保留）。
+- 取消操作通过在 yt-dlp 的进度回调里抛异常实现，可能残留 `.part` 文件。
+- 单个任务按视频下载，暂不支持播放列表批量下载。
