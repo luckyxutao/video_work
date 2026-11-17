@@ -11,7 +11,7 @@ React + FastAPI + yt-dlp 的网页版视频下载工具。
 - 粘贴链接解析：标题、缩略图、时长、上传者、可用格式
 - 画质预设：自动最佳 / 4K / 2K / 1080p / 720p / 480p / 360p
 - 仅音频：MP3 192kbps / M4A 最佳质量
-- 片段下载：只下载指定起止时间的视频段（格式 `HH:MM:SS` 或 `MM:SS`）
+- 片段下载：只下载指定起止时间的视频段（格式 `HH:MM:SS` 或 `MM:SS`），HLS 优先走原生分片并发，速度接近完整下载
 - 手动选择具体格式（分辨率、帧率、编码、文件大小）
 - 浏览器 Cookie（Chrome / Edge / Firefox / Brave）+ 自定义 Referer / User-Agent
 - 代理设置（HTTP / SOCKS5），解析和下载都走代理
@@ -133,10 +133,13 @@ DELETE /api/tasks/{id}?purge=true&delete_files=true  删除任务及临时文件
 
 - 在解析结果下方的「只下载片段」里填开始/结束时间，格式 `HH:MM:SS` 或 `MM:SS`。
 - 只填开始 = 从开始时间下到结尾；只填结束 = 从开头下到结束时间。
-- 片段下载通过 yt-dlp 的 `download_ranges` 实现，强制使用 ffmpeg 下载；切割点可能落在关键帧附近。
-- 片段下载不支持续传；ffmpeg 下载器不支持 SOCKS 代理，片段下载请使用 HTTP 代理。
+- 优先使用**原生 HLS 片段下载**：解析 m3u8，只保留目标时间段对应的分片，再交给 yt-dlp 原生 HlsFD 多分片并发下载，速度接近完整下载。
+- 以下情况自动回退到 ffmpeg `download_ranges`（单连接、较慢）：格式不是单一 HLS、需要音视频合流、直播流、AES-128 加密但没有 `pycryptodomex`、非常规清单等。
+- 原生片段下载支持续传；ffmpeg 回退模式不支持续传。ffmpeg 不支持 SOCKS 代理，片段下载请使用 HTTP 代理。
 - 输出的文件名会带时间范围后缀（如 `[00-10-00-00-20-00]`），不会和完整下载冲突。
 - 直播流通常不支持时间段下载。
+- ffmpeg 回退模式下，部分站点会把 HLS 分片伪装成 `.jpeg` 等非常规扩展名；程序会自动加上 `-allowed_extensions ALL -allowed_segment_extensions ALL -extension_picky 0`（绕过 ffmpeg 的多层扩展名安全检查）。
+- 想让 AES-128 加密的 HLS 也走原生片段下载，可以安装 `pycryptodomex`。
 
 ## Cookie 说明
 

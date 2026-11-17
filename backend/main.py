@@ -10,6 +10,7 @@ from typing import Any
 
 import yt_dlp
 from fastapi import FastAPI, HTTPException
+from yt_dlp.downloader.external import FFmpegFD
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -196,9 +197,11 @@ def health() -> dict[str, Any]:
     ffmpeg = _ffmpeg_path()
     return {
         "ok": True,
+        "app_version": "2026-11-17-native-partial",
         "yt_dlp": yt_dlp.version.__version__,
         "ffmpeg": ffmpeg is not None,
         "ffmpeg_path": ffmpeg,
+        "ffmpeg_fd": FFmpegFD.available(),
         "download_dir": str(DOWNLOAD_DIR),
         "python": sys.version.split()[0],
     }

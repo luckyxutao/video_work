@@ -784,7 +784,7 @@ function TaskCard({
         {task.status === "error" && task.error && (
           <p className="flex items-start gap-1.5 text-xs text-destructive">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-            <span className="break-all">{task.error}</span>
+            <span className="whitespace-pre-wrap break-all">{task.error}</span>
           </p>
         )}
 

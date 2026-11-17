@@ -6,10 +6,12 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
+import urllib.parse
 import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +21,14 @@ from typing import Any
 
 import yt_dlp
 from yt_dlp.downloader import external as _ytdlp_external
+from yt_dlp.networking import Request
+
+try:
+    import Cryptodome  # noqa: F401
+
+    _HAS_CRYPTODOME = True
+except ImportError:
+    _HAS_CRYPTODOME = False
 
 BASE_DIR = Path(__file__).resolve().parent
 DOWNLOAD_DIR = Path(
@@ -52,6 +62,17 @@ def _find_ffmpeg() -> str | None:
 
 
 FFMPEG_LOCATION = _find_ffmpeg()
+
+# yt-dlp's FFmpegFD.available() ignores ffmpeg_location (upstream FIXME)
+# and only checks PATH. Add the bundled binary's directory so partial
+# downloads and external-downloader selection see it.
+if FFMPEG_LOCATION:
+    _ffmpeg_path = Path(FFMPEG_LOCATION)
+    _ffmpeg_dir = _ffmpeg_path.parent if _ffmpeg_path.is_file() else _ffmpeg_path
+    if _ffmpeg_dir.is_dir():
+        os.environ["PATH"] = (
+            str(_ffmpeg_dir) + os.pathsep + os.environ.get("PATH", "")
+        )
 
 TERMINAL_STATUSES = {"finished", "error", "cancelled"}
 
@@ -116,19 +137,94 @@ _download_ctx = threading.local()
 _OriginalPopen = _ytdlp_external.Popen
 
 
+def _rewrite_ffmpeg_cmd(cmd: list[Any]) -> list[Any]:
+    """Force visible errors and allow disguised HLS segment extensions."""
+    cmd = list(cmd)
+    for index, item in enumerate(cmd[:-1]):
+        if item == "-loglevel":
+            cmd[index + 1] = "warning"
+            break
+    options: list[Any] = []
+    if "-allowed_extensions" not in cmd:
+        options.extend(["-allowed_extensions", "ALL"])
+    if "-allowed_segment_extensions" not in cmd:
+        options.extend(["-allowed_segment_extensions", "ALL"])
+    if "-extension_picky" not in cmd:
+        options.extend(["-extension_picky", "0"])
+    if options:
+        insert_at = [
+            index
+            for index, item in enumerate(cmd)
+            if item == "-i"
+            and index + 1 < len(cmd)
+            and ".m3u8" in str(cmd[index + 1]).lower()
+        ]
+        for index in reversed(insert_at):
+            cmd[index:index] = options
+    return cmd
+
+
 class _TaskPopen(_OriginalPopen):  # type: ignore[misc,name-defined]
-    """Track child processes so pause can terminate ffmpeg immediately."""
+    """Track child processes and forward ffmpeg stderr into the task log."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
         task = getattr(_download_ctx, "task", None)
+        cmd = args[0] if args else None
+        is_ffmpeg = (
+            isinstance(cmd, (list, tuple))
+            and bool(cmd)
+            and os.path.basename(str(cmd[0])).lower().startswith("ffmpeg")
+        )
+        if task is not None and is_ffmpeg:
+            # yt-dlp passes -loglevel quiet when the quiet option is set,
+            # which hides the real ffmpeg error. Force warnings through.
+            # Also allow HLS segments disguised as .jpeg etc.
+            cmd = _rewrite_ffmpeg_cmd(list(cmd))
+            args = (cmd, *args[1:])
+
+        capture = task is not None and is_ffmpeg and kwargs.get("stderr") is None
+        if capture:
+            kwargs["stderr"] = subprocess.PIPE
+        super().__init__(*args, **kwargs)
         if task is not None:
             task._proc = self
+        if capture and self.stderr is not None:
+            self._stderr_thread = threading.Thread(
+                target=self._pump_stderr,
+                args=(task,),
+                name=f"ffmpeg-log-{task.id}",
+                daemon=True,
+            )
+            self._stderr_thread.start()
+        else:
+            self._stderr_thread = None
+
+    def _pump_stderr(self, task: "Task") -> None:
+        stream = self.stderr
+        if stream is None:
+            return
+        try:
+            for raw in iter(stream.readline, b""):
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                # Drop ffmpeg's progress lines (they use \r, not \n).
+                if line.startswith(
+                    ("frame=", "size=", "time=", "bitrate=", "speed=")
+                ):
+                    continue
+                task._ffmpeg_tail.append(line)
+                task.add_log(f"[ffmpeg] {line}")
+        except Exception:  # noqa: BLE001 - reader thread must never crash
+            pass
 
     def wait(self, *args: Any, **kwargs: Any) -> Any:
         try:
             return super().wait(*args, **kwargs)
         finally:
+            thread = getattr(self, "_stderr_thread", None)
+            if thread is not None:
+                thread.join(timeout=2)
             task = getattr(_download_ctx, "task", None)
             if task is not None and task._proc is self:
                 task._proc = None
@@ -279,6 +375,12 @@ class Task:
     partial_bytes: int = 0
     started_at: float | None = None
     _proc: Any = field(default=None, repr=False, compare=False, init=False)
+    _ffmpeg_tail: deque[str] = field(
+        default_factory=lambda: deque(maxlen=20),
+        repr=False,
+        compare=False,
+        init=False,
+    )
     title: str | None = None
     status: str = "queued"  # queued | downloading | processing | finished | error | cancelled
     percent: float = 0.0
@@ -502,6 +604,232 @@ def _section_suffix(task: Task) -> str:
     start = _file_clock(task.start_time or 0)
     end = _file_clock(task.end_time)
     return f" [{start}-{end}]"
+
+
+def _absolutize_tag_uri(line: str, base_url: str) -> str:
+    def repl(match: re.Match[str]) -> str:
+        return f'URI="{urllib.parse.urljoin(base_url, match.group(1))}"'
+
+    return re.sub(r'URI="([^"]*)"', repl, line)
+
+
+def _trim_hls_playlist(
+    manifest: str, start: float, end: float | None, base_url: str
+) -> str | None:
+    """Keep only the media segments overlapping [start, end)."""
+    lines = [line.strip() for line in manifest.splitlines()]
+    if any(line.startswith("#EXT-X-STREAM-INF") for line in lines):
+        return None
+    if any(line.startswith("#EXT-X-I-FRAMES-ONLY") for line in lines):
+        return None
+    if not any(line.startswith("#EXT-X-ENDLIST") for line in lines):
+        return None
+
+    header: list[str] = []
+    active_key: str | None = None
+    active_map: str | None = None
+    saw_map = False
+    saw_segment = False
+    pending_key: str | None = None
+    pending_discontinuity = False
+    segments: list[dict[str, Any]] = []
+    extinf: float | None = None
+    byterange: tuple[int, int] | None = None
+    byte_range_end = 0
+    cumulative = 0.0
+    sequence = 0
+
+    for line in lines:
+        if not line:
+            continue
+        if line.startswith("#EXT-X-MEDIA-SEQUENCE"):
+            try:
+                sequence = int(line.split(":", 1)[1].strip())
+            except ValueError:
+                return None
+            continue
+        if line.startswith("#EXT-X-MAP"):
+            if saw_segment or saw_map:
+                return None
+            saw_map = True
+            active_map = _absolutize_tag_uri(line, base_url)
+            sequence += 1
+            continue
+        if line.startswith("#EXT-X-KEY"):
+            active_key = _absolutize_tag_uri(line, base_url)
+            pending_key = active_key
+            continue
+        if line.startswith("#EXT-X-DISCONTINUITY") and not line.startswith(
+            "#EXT-X-DISCONTINUITY-SEQUENCE"
+        ):
+            pending_discontinuity = True
+            continue
+        if line.startswith("#EXTINF"):
+            try:
+                extinf = float(line.split(":", 1)[1].split(",", 1)[0])
+            except (ValueError, IndexError):
+                return None
+            continue
+        if line.startswith("#EXT-X-BYTERANGE"):
+            raw = line.split(":", 1)[1].strip()
+            parts = raw.split("@")
+            try:
+                length = int(parts[0])
+                offset = int(parts[1]) if len(parts) == 2 else byte_range_end
+            except ValueError:
+                return None
+            byterange = (length, offset)
+            continue
+        if line.startswith("#EXT-X-GAP"):
+            continue
+        if line.startswith("#"):
+            if not saw_segment and line.startswith(
+                (
+                    "#EXT-X-VERSION",
+                    "#EXT-X-TARGETDURATION",
+                    "#EXT-X-PLAYLIST-TYPE",
+                    "#EXT-X-INDEPENDENT-SEGMENTS",
+                    "#EXT-X-DISCONTINUITY-SEQUENCE",
+                )
+            ):
+                header.append(line)
+            continue
+
+        if extinf is None:
+            return None
+        tags: list[str] = []
+        if pending_key is not None:
+            tags.append(pending_key)
+            pending_key = None
+        if pending_discontinuity:
+            tags.append("#EXT-X-DISCONTINUITY")
+            pending_discontinuity = False
+        tags.append(f"#EXTINF:{extinf:g},")
+        if byterange is not None:
+            length, offset = byterange
+            tags.append(f"#EXT-X-BYTERANGE:{length}@{offset}")
+            byte_range_end = offset + length
+            byterange = None
+
+        segment_start = cumulative
+        segment_end = cumulative + extinf
+        cumulative = segment_end
+        segments.append(
+            {
+                "url": urllib.parse.urljoin(base_url, line),
+                "tags": tags,
+                "start": segment_start,
+                "end": segment_end,
+                "key": active_key,
+                "sequence": sequence,
+            }
+        )
+        sequence += 1
+        saw_segment = True
+        extinf = None
+
+    selected = [
+        segment
+        for segment in segments
+        if segment["end"] > start
+        and (end is None or segment["start"] < end)
+    ]
+    if not selected:
+        return None
+
+    first = selected[0]
+    media_sequence = first["sequence"] - (1 if active_map else 0)
+    output: list[str] = ["#EXTM3U", *header]
+    output.append(f"#EXT-X-MEDIA-SEQUENCE:{max(0, media_sequence)}")
+    if active_map is not None:
+        output.append(active_map)
+    if first["key"] and first["key"] not in first["tags"]:
+        output.append(first["key"])
+    for segment in selected:
+        output.extend(segment["tags"])
+        output.append(segment["url"])
+    output.append("#EXT-X-ENDLIST")
+    return "\n".join(output) + "\n"
+
+
+def _native_partial_download(
+    task: Task, opts: dict[str, Any]
+) -> str | None:
+    """Download only the requested time range using native HLS fragments."""
+    probe_opts = dict(opts)
+    probe_opts.pop("download_ranges", None)
+    probe_opts.pop("external_downloader", None)
+
+    with yt_dlp.YoutubeDL(probe_opts) as ydl:
+        info = ydl.extract_info(task.url, download=False)
+        if not info or info.get("is_live"):
+            return None
+        if info.get("_type") == "playlist":
+            entries = [e for e in info.get("entries") or [] if e]
+            if not entries:
+                return None
+            info = entries[0]
+
+        formats = info.get("formats") or []
+        selector = ydl.format_selector
+        if not formats or selector is None:
+            return None
+        try:
+            selected = ydl._select_formats(formats, selector)
+        except Exception:  # noqa: BLE001 - format selector internals
+            return None
+        if len(selected) != 1:
+            return None
+        fmt = selected[0]
+        if fmt.get("requested_formats"):
+            return None
+        if fmt.get("protocol") not in ("m3u8", "m3u8_native"):
+            return None
+
+        playlist_url = fmt.get("url")
+        manifest = fmt.get("hls_media_playlist_data")
+        base_url = playlist_url or ""
+        if not manifest:
+            if not playlist_url:
+                return None
+            response = ydl.urlopen(
+                Request(
+                    playlist_url,
+                    headers=fmt.get("http_headers") or {},
+                )
+            )
+            manifest = response.read().decode("utf-8", "replace")
+            base_url = response.url or playlist_url
+
+        trimmed = _trim_hls_playlist(
+            manifest, task.start_time or 0.0, task.end_time, base_url
+        )
+        if not trimmed:
+            return None
+        if not _HAS_CRYPTODOME and re.search(
+            r"#EXT-X-KEY:.*METHOD=AES-128", trimmed
+        ):
+            return None
+        if "METHOD=SAMPLE-AES" in trimmed:
+            return None
+
+        new_info = ydl._copy_infodict(info)
+        new_info.update(fmt)
+        new_info["hls_media_playlist_data"] = trimmed
+        new_info["protocol"] = "m3u8_native"
+        new_info.pop("section_start", None)
+        new_info.pop("section_end", None)
+
+        from yt_dlp.downloader.hls import HlsFD
+
+        if not HlsFD.can_download(
+            trimmed, new_info, ydl.params.get("allow_unplayable_formats")
+        ):
+            return None
+
+        task.add_log("使用原生 HLS 分片下载目标时间段（多分片并发）")
+        ydl.process_info(new_info)
+        return str(_resolve_output(ydl, new_info))
 
 
 def _download_key(task: Task) -> str:
@@ -749,8 +1077,12 @@ class TaskManager:
                 )
             else:
                 task.status = "error"
-                task.error = str(exc) or exc.__class__.__name__
-                task.add_log(task.error, level="error")
+                detail = str(exc) or exc.__class__.__name__
+                if task._ffmpeg_tail:
+                    tail = "\n".join(list(task._ffmpeg_tail)[-6:])
+                    detail = f"{detail}\n{tail}"
+                task.error = detail
+                task.add_log(detail, level="error")
         finally:
             if task.temp_key:
                 with self._lock:
@@ -889,21 +1221,8 @@ class TaskManager:
             opts["hls_prefer_native"] = False
 
         has_range = task.start_time is not None or task.end_time is not None
-        if has_range:
-            range_start = task.start_time or 0.0
-            range_end = task.end_time
-
-            def _range_cb(
-                info_dict: dict[str, Any], ydl: Any
-            ) -> list[dict[str, Any]]:
-                section: dict[str, Any] = {"start_time": range_start}
-                if range_end is not None:
-                    section["end_time"] = range_end
-                return [section]
-
-            opts["download_ranges"] = _range_cb
-            # Section downloads are only supported by the ffmpeg downloader.
-            opts["external_downloader"] = "ffmpeg"
+        range_start = task.start_time or 0.0
+        range_end = task.end_time
 
         if FFMPEG_LOCATION:
             opts["ffmpeg_location"] = FFMPEG_LOCATION
@@ -1004,10 +1323,17 @@ class TaskManager:
         )
         ticker.start()
 
-        succeeded = False
-        _download_ctx.task = task
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
+        def run_download(extra_ffmpeg_args: list[str] | None = None) -> str:
+            run_opts = opts
+            if extra_ffmpeg_args:
+                run_opts = dict(opts)
+                existing = dict(run_opts.get("external_downloader_args") or {})
+                ffmpeg_args = list(existing.get("ffmpeg_i") or [])
+                ffmpeg_args.extend(extra_ffmpeg_args)
+                existing["ffmpeg_i"] = ffmpeg_args
+                run_opts["external_downloader_args"] = existing
+
+            with yt_dlp.YoutubeDL(run_opts) as ydl:
                 info = ydl.extract_info(task.url, download=True)
                 if not info:
                     raise RuntimeError("下载失败：未获取到视频信息")
@@ -1018,8 +1344,66 @@ class TaskManager:
                     info = entries[0]
 
                 task.title = info.get("title") or task.title
-                task.filepath = str(_resolve_output(ydl, info))
-            succeeded = True
+                return str(_resolve_output(ydl, info))
+
+        succeeded = False
+        _download_ctx.task = task
+        try:
+            if has_range and task.hls_downloader != "ffmpeg":
+                try:
+                    native_path = _native_partial_download(task, opts)
+                except Exception as exc:  # noqa: BLE001
+                    task.add_log(
+                        f"原生片段下载失败，回退 ffmpeg：{exc}",
+                        level="warning",
+                    )
+                    native_path = None
+                if native_path:
+                    task.filepath = native_path
+                    succeeded = True
+
+            if not succeeded:
+                if has_range:
+
+                    def _range_cb(
+                        info_dict: dict[str, Any], ydl: Any
+                    ) -> list[dict[str, Any]]:
+                        section: dict[str, Any] = {
+                            "start_time": range_start
+                        }
+                        if range_end is not None:
+                            section["end_time"] = range_end
+                        return [section]
+
+                    opts["download_ranges"] = _range_cb
+                    # Section downloads are only supported by ffmpeg.
+                    opts["external_downloader"] = "ffmpeg"
+                    task.add_log("回退 ffmpeg 截取片段")
+
+                try:
+                    task.filepath = run_download()
+                except Exception as exc:  # noqa: BLE001
+                    hint = f"{exc}\n" + "\n".join(task._ffmpeg_tail)
+                    if "allowed_segment_extensions" in hint:
+                        task.add_log(
+                            "检测到非常规 HLS 分片扩展名，改用 "
+                            "allowed_extensions / extension_picky 重试",
+                            level="warning",
+                        )
+                        task._ffmpeg_tail.clear()
+                        task.filepath = run_download(
+                            [
+                                "-allowed_extensions",
+                                "ALL",
+                                "-allowed_segment_extensions",
+                                "ALL",
+                                "-extension_picky",
+                                "0",
+                            ]
+                        )
+                    else:
+                        raise
+                succeeded = True
         finally:
             _download_ctx.task = None
             stop_ticker.set()
