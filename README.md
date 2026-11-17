@@ -11,8 +11,10 @@ React + FastAPI + yt-dlp 的网页版视频下载工具。
 - 粘贴链接解析：标题、缩略图、时长、上传者、可用格式
 - 画质预设：自动最佳 / 4K / 2K / 1080p / 720p / 480p / 360p
 - 仅音频：MP3 192kbps / M4A 最佳质量
+- 片段下载：只下载指定起止时间的视频段（格式 `HH:MM:SS` 或 `MM:SS`）
 - 手动选择具体格式（分辨率、帧率、编码、文件大小）
 - 浏览器 Cookie（Chrome / Edge / Firefox / Brave）+ 自定义 Referer / User-Agent
+- 代理设置（HTTP / SOCKS5），解析和下载都走代理
 - HLS 下载器选择（自动 / 原生多分片 / ffmpeg）与分片并发数（1–32）
 - 任务队列、实时进度 / 速度 / ETA、取消任务、保存文件
 - 断点续传：暂停后保留临时文件，重新添加相同链接和格式会自动续传
@@ -67,6 +69,8 @@ npm run dev
 
 打开 http://localhost:5173 。Vite 会把 `/api` 代理到 8000 端口。
 
+> 注意：`--reload` 会在修改后端代码时重启服务。未完成的任务会在重启后自动续传，但下载长任务时建议去掉 `--reload`。
+
 ## 4. 生产模式（单进程）
 
 ```bash
@@ -102,10 +106,14 @@ cd ../backend && .venv/Scripts/python.exe -m uvicorn main:app --port 8000
 GET    /api/health               运行状态（yt-dlp 版本、ffmpeg 是否可用）
 POST   /api/parse                解析链接，返回元数据 + 格式列表
 POST   /api/tasks                创建下载任务
+POST   /api/tasks/{id}/retry     重新创建任务并续传
 GET    /api/tasks                任务列表
 GET    /api/tasks/{id}/events    SSE 实时进度
 GET    /api/tasks/{id}/file      下载成品文件
-DELETE /api/tasks/{id}           取消任务
+GET    /api/tasks/{id}/preview.mp4  播放已下载部分
+GET    /api/tasks/{id}/partial   下载原始部分文件
+DELETE /api/tasks/{id}           暂停任务
+DELETE /api/tasks/{id}?purge=true&delete_files=true  删除任务及临时文件
 ```
 
 ## 断点续传
@@ -115,9 +123,20 @@ DELETE /api/tasks/{id}           取消任务
 - 重新添加**相同链接和相同格式**的任务会自动尝试续传；HTTP 通过 Range，原生 HLS 通过 `.ytdl` 与分片状态文件。
 - 同一链接 + 格式同一时间只允许一个任务，重复提交会返回 409。
 - 「暂停」会立即终止 yt-dlp / ffmpeg 子进程；任务卡片上的「删除」会移除记录并清除临时文件（有未完成文件时会先确认）。
-- 如果后端重启前的任务卡在下载中，重启后端即可清空内存中的任务锁。
+- 任务记录保存在 `backend/tasks.json`：页面刷新、后端重启后任务列表自动恢复，任务卡片上显示原始下载链接。
+- 后端启动时，状态为「排队中 / 下载中 / 处理中」的任务会**自动继续下载**；手动暂停或失败的任务保持暂停，点「继续下载」即可。
+- 顶部输入框只用于添加新任务，已添加的任务不依赖输入框内容。
 - ffmpeg 下载器（直播、强制 ffmpeg）不支持续传，重试会从头开始。
 - 成功完成后临时目录自动清理；确认不需要续传时可以手动删除 `downloads/.tmp-*` 目录。
+
+## 片段下载
+
+- 在解析结果下方的「只下载片段」里填开始/结束时间，格式 `HH:MM:SS` 或 `MM:SS`。
+- 只填开始 = 从开始时间下到结尾；只填结束 = 从开头下到结束时间。
+- 片段下载通过 yt-dlp 的 `download_ranges` 实现，强制使用 ffmpeg 下载；切割点可能落在关键帧附近。
+- 片段下载不支持续传；ffmpeg 下载器不支持 SOCKS 代理，片段下载请使用 HTTP 代理。
+- 输出的文件名会带时间范围后缀（如 `[00-10-00-00-20-00]`），不会和完整下载冲突。
+- 直播流通常不支持时间段下载。
 
 ## Cookie 说明
 
@@ -131,6 +150,8 @@ DELETE /api/tasks/{id}           取消任务
 - ffmpeg 下载器是单连接顺序拉流，速度通常接近实时（日志里 `speed=1.0x` 左右）；原生下载失败时再切到 ffmpeg。
 - 直播流 yt-dlp 会强制使用 ffmpeg，速度受直播实时性限制，无法超过 1x。
 - ytdlp.online 这类服务在服务器端下载，网络线路和缓存与本地直连不同；如果本地路由被 CDN 单连接限速，提高分片并发或走代理会更有效。
+- 浏览器播放快不等于 yt-dlp 下载快：浏览器会多连接、预缓冲、自适应码率，而且可能走系统代理；Python/yt-dlp 不一定会继承系统代理，也不支持 PAC。建议在高级选项里显式填写代理地址，并对比任务日志里的实际速度。
+- ffmpeg 下载器不支持 SOCKS 代理；使用 SOCKS 时请把 HLS 下载器设为「原生」。
 
 ## 说明
 
@@ -141,6 +162,6 @@ DELETE /api/tasks/{id}           取消任务
   `[download] 3.5MiB · 1.2MiB/s · 已用 00:12`；能拿到总大小时会改为
   `[download] 42.3% (3.5MiB/8.2MiB) · 1.2MiB/s · 已用 00:12`。
 - 日志可能包含带签名的临时链接等请求细节，只在本地页面显示。
-- 任务队列在内存中，重启后端后丢失（已下载文件保留）。
-- 取消操作通过在 yt-dlp 的进度回调里抛异常实现，可能残留 `.part` 文件。
+- 任务记录持久化在 `backend/tasks.json`（含 URL、Referer/User-Agent，已加入 `.gitignore`）。
+- 使用 `--reload` 时，修改后端代码会重启服务，未完成的任务随后会自动续传；下载长任务时建议去掉 `--reload`。
 - 单个任务按视频下载，暂不支持播放列表批量下载。

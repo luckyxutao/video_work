@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -24,6 +25,7 @@ DOWNLOAD_DIR = Path(
     os.environ.get("VIDEO_WORK_DOWNLOAD_DIR", str(BASE_DIR / "downloads"))
 ).expanduser().resolve()
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+TASKS_STORE = BASE_DIR / "tasks.json"
 
 def _find_ffmpeg() -> str | None:
     """FFMPEG_LOCATION env var > bundled vendor/ffmpeg > system PATH."""
@@ -83,6 +85,24 @@ def _fmt_elapsed(seconds: float) -> str:
     if hours:
         return f"{hours:02d}:{minutes:02d}:{secs:02d}"
     return f"{minutes:02d}:{secs:02d}"
+
+
+def _fmt_clock(seconds: float | None) -> str:
+    if seconds is None:
+        return "结尾"
+    total = max(0, int(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def _file_clock(seconds: float | None) -> str:
+    if seconds is None:
+        return "end"
+    total = max(0, int(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    return f"{hours:02d}-{minutes:02d}-{secs:02d}"
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".flv", ".ts"}
 AUDIO_EXTS = {".mp3", ".m4a", ".opus", ".flac", ".wav", ".ogg", ".aac"}
@@ -158,15 +178,29 @@ def _clean_formats(info: dict[str, Any]) -> list[dict[str, Any]]:
     return cleaned
 
 
+def _mask_proxy(proxy: str) -> str:
+    if "@" not in proxy:
+        return proxy
+    head, tail = proxy.rsplit("@", 1)
+    if "://" in head:
+        scheme, creds = head.split("://", 1)
+        user = creds.split(":", 1)[0]
+        return f"{scheme}://{user}:***@{tail}"
+    return f"***@{tail}"
+
+
 def _apply_request_options(
     opts: dict[str, Any],
     *,
     cookies_from_browser: str | None = None,
     referer: str | None = None,
     user_agent: str | None = None,
+    proxy: str | None = None,
 ) -> None:
     if cookies_from_browser:
         opts["cookiesfrombrowser"] = (cookies_from_browser,)
+    if proxy:
+        opts["proxy"] = proxy
     headers: dict[str, str] = {}
     if referer:
         headers["Referer"] = referer
@@ -182,6 +216,7 @@ def parse_url(
     cookies_from_browser: str | None = None,
     referer: str | None = None,
     user_agent: str | None = None,
+    proxy: str | None = None,
 ) -> dict[str, Any]:
     """Fetch metadata + available formats without downloading."""
     opts: dict[str, Any] = {
@@ -195,6 +230,7 @@ def parse_url(
         cookies_from_browser=cookies_from_browser,
         referer=referer,
         user_agent=user_agent,
+        proxy=proxy,
     )
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -235,6 +271,9 @@ class Task:
     user_agent: str | None = None
     concurrent_fragments: int | None = None
     hls_downloader: str | None = None
+    proxy: str | None = None
+    start_time: float | None = None
+    end_time: float | None = None
     temp_key: str | None = None
     has_partial: bool = False
     partial_bytes: int = 0
@@ -278,7 +317,36 @@ class Task:
             "created_at": self.created_at,
             "has_partial": self.has_partial,
             "partial_bytes": self.partial_bytes,
+            "start_time": self.start_time,
+            "end_time": self.end_time,
             "logs": self._logs_snapshot(),
+        }
+
+    def to_store(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "url": self.url,
+            "title": self.title,
+            "format_id": self.format_id,
+            "format_label": self.format_label,
+            "format_has_audio": self.format_has_audio,
+            "audio_only": self.audio_only,
+            "quality": self.quality,
+            "audio_format": self.audio_format,
+            "cookies_from_browser": self.cookies_from_browser,
+            "referer": self.referer,
+            "user_agent": self.user_agent,
+            "concurrent_fragments": self.concurrent_fragments,
+            "hls_downloader": self.hls_downloader,
+            "proxy": self.proxy,
+            "start_time": self.start_time,
+            "end_time": self.end_time,
+            "temp_key": self.temp_key,
+            "status": self.status,
+            "percent": self.percent,
+            "filepath": self.filepath,
+            "error": self.error,
+            "created_at": self.created_at,
         }
 
     def _logs_snapshot(self) -> list[str]:
@@ -428,6 +496,14 @@ def build_preview(task: Task) -> Path:
     return preview
 
 
+def _section_suffix(task: Task) -> str:
+    if task.start_time is None and task.end_time is None:
+        return ""
+    start = _file_clock(task.start_time or 0)
+    end = _file_clock(task.end_time)
+    return f" [{start}-{end}]"
+
+
 def _download_key(task: Task) -> str:
     """Stable key so the same URL + format resumes in the same temp dir."""
     if task.audio_only:
@@ -438,7 +514,10 @@ def _download_key(task: Task) -> str:
         selector = f"format-{task.format_id}"
     else:
         selector = "best"
-    raw = f"{task.url}|{selector}"
+    raw = (
+        f"{task.url}|{selector}|"
+        f"{task.start_time}|{task.end_time}"
+    )
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -447,9 +526,101 @@ class TaskManager:
         self._tasks: dict[str, Task] = {}
         self._active_keys: dict[str, str] = {}
         self._lock = threading.Lock()
+        self._persist_lock = threading.Lock()
         self._executor = ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="ytdlp"
         )
+        self._load()
+
+    def _persist(self) -> None:
+        with self._lock:
+            payload = [task.to_store() for task in self._tasks.values()]
+        tmp = TASKS_STORE.with_suffix(".json.tmp")
+        with self._persist_lock:
+            try:
+                tmp.write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                os.replace(tmp, TASKS_STORE)
+            except OSError:
+                pass
+
+    def _load(self) -> None:
+        try:
+            raw = json.loads(TASKS_STORE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, list):
+            return
+        restored = False
+        resume: list[Task] = []
+        for item in raw:
+            if not isinstance(item, dict) or not item.get("url"):
+                continue
+            try:
+                task = Task(
+                    id=item.get("id") or uuid.uuid4().hex[:12],
+                    url=item["url"],
+                    format_id=item.get("format_id"),
+                    format_label=item.get("format_label"),
+                    format_has_audio=bool(item.get("format_has_audio")),
+                    audio_only=bool(item.get("audio_only")),
+                    quality=item.get("quality"),
+                    audio_format=item.get("audio_format"),
+                    cookies_from_browser=item.get("cookies_from_browser"),
+                    referer=item.get("referer"),
+                    user_agent=item.get("user_agent"),
+                    concurrent_fragments=item.get("concurrent_fragments"),
+                    hls_downloader=item.get("hls_downloader"),
+                    proxy=item.get("proxy"),
+                    start_time=item.get("start_time"),
+                    end_time=item.get("end_time"),
+                    temp_key=item.get("temp_key"),
+                    title=item.get("title"),
+                    status=item.get("status") or "cancelled",
+                    percent=float(item.get("percent") or 0),
+                    filepath=item.get("filepath"),
+                    error=item.get("error"),
+                    created_at=float(item.get("created_at") or time.time()),
+                )
+            except (TypeError, ValueError):
+                continue
+            if not task.temp_key:
+                task.temp_key = _download_key(task)
+            if task.status in {"queued", "downloading", "processing"}:
+                task.status = "queued"
+                task.error = None
+                task.add_log(
+                    "检测到未完成的任务，后端启动后自动继续下载",
+                    level="warning",
+                )
+                resume.append(task)
+            partial = partial_file(task)
+            if partial is not None and task.status != "finished":
+                task.has_partial = True
+                try:
+                    task.partial_bytes = partial.stat().st_size
+                except OSError:
+                    task.partial_bytes = 0
+            self._tasks[task.id] = task
+            restored = True
+        if restored:
+            self._persist()
+        for task in resume:
+            if not task.temp_key:
+                continue
+            with self._lock:
+                if task.temp_key in self._active_keys:
+                    task.status = "cancelled"
+                    task.add_log(
+                        "检测到重复任务，已暂停", level="warning"
+                    )
+                    continue
+                self._active_keys[task.temp_key] = task.id
+            self._executor.submit(self._run, task)
+        if resume:
+            self._persist()
 
     def create(
         self,
@@ -467,6 +638,9 @@ class TaskManager:
         user_agent: str | None = None,
         concurrent_fragments: int | None = None,
         hls_downloader: str | None = None,
+        proxy: str | None = None,
+        start_time: float | None = None,
+        end_time: float | None = None,
     ) -> Task:
         task = Task(
             id=uuid.uuid4().hex[:12],
@@ -483,6 +657,9 @@ class TaskManager:
             user_agent=user_agent,
             concurrent_fragments=concurrent_fragments,
             hls_downloader=hls_downloader,
+            proxy=proxy,
+            start_time=start_time,
+            end_time=end_time,
         )
         task.temp_key = _download_key(task)
         with self._lock:
@@ -491,6 +668,7 @@ class TaskManager:
             self._active_keys[task.temp_key] = task.id
             self._tasks[task.id] = task
         self._executor.submit(self._run, task)
+        self._persist()
         return task
 
     def get(self, task_id: str) -> Task | None:
@@ -516,6 +694,7 @@ class TaskManager:
                 proc.kill()
             except Exception:  # noqa: BLE001 - process may have just exited
                 pass
+        self._persist()
         return True
 
     def remove(self, task_id: str, delete_files: bool = True) -> bool:
@@ -526,11 +705,38 @@ class TaskManager:
             raise ValueError("任务仍在进行中，请先暂停")
         with self._lock:
             self._tasks.pop(task_id, None)
-        if delete_files and task.temp_key:
+            key_in_use = task.temp_key in self._active_keys
+        if delete_files and task.temp_key and not key_in_use:
             shutil.rmtree(
                 DOWNLOAD_DIR / f".tmp-{task.temp_key}", ignore_errors=True
             )
+        self._persist()
         return True
+
+    def retry(self, task_id: str) -> Task:
+        task = self._tasks.get(task_id)
+        if not task:
+            raise KeyError(task_id)
+        if task.status not in TERMINAL_STATUSES:
+            raise ValueError("任务尚未结束，请先暂停")
+        return self.create(
+            url=task.url,
+            title=task.title,
+            format_id=task.format_id,
+            format_label=task.format_label,
+            format_has_audio=task.format_has_audio,
+            audio_only=task.audio_only,
+            quality=task.quality,
+            audio_format=task.audio_format,
+            cookies_from_browser=task.cookies_from_browser,
+            referer=task.referer,
+            user_agent=task.user_agent,
+            concurrent_fragments=task.concurrent_fragments,
+            hls_downloader=task.hls_downloader,
+            proxy=task.proxy,
+            start_time=task.start_time,
+            end_time=task.end_time,
+        )
 
     def _run(self, task: Task) -> None:
         try:
@@ -550,6 +756,7 @@ class TaskManager:
                 with self._lock:
                     if self._active_keys.get(task.temp_key) == task.id:
                         self._active_keys.pop(task.temp_key, None)
+            self._persist()
 
     def _format_selector(self, task: Task) -> str:
         if task.quality:
@@ -650,8 +857,9 @@ class TaskManager:
         if resumed:
             task.add_log("发现未完成的文件，将尝试续传")
 
+        suffix = _section_suffix(task)
         opts: dict[str, Any] = {
-            "outtmpl": "%(title)s [%(id)s].%(ext)s",
+            "outtmpl": f"%(title)s [%(id)s]{suffix}.%(ext)s",
             "paths": {"home": str(DOWNLOAD_DIR), "temp": str(temp_dir)},
             "trim_file_name": 150,
             "noplaylist": True,
@@ -671,6 +879,7 @@ class TaskManager:
             cookies_from_browser=task.cookies_from_browser,
             referer=task.referer,
             user_agent=task.user_agent,
+            proxy=task.proxy,
         )
         if task.concurrent_fragments and task.concurrent_fragments > 1:
             opts["concurrent_fragment_downloads"] = task.concurrent_fragments
@@ -678,6 +887,24 @@ class TaskManager:
             opts["hls_prefer_native"] = True
         elif task.hls_downloader == "ffmpeg":
             opts["hls_prefer_native"] = False
+
+        has_range = task.start_time is not None or task.end_time is not None
+        if has_range:
+            range_start = task.start_time or 0.0
+            range_end = task.end_time
+
+            def _range_cb(
+                info_dict: dict[str, Any], ydl: Any
+            ) -> list[dict[str, Any]]:
+                section: dict[str, Any] = {"start_time": range_start}
+                if range_end is not None:
+                    section["end_time"] = range_end
+                return [section]
+
+            opts["download_ranges"] = _range_cb
+            # Section downloads are only supported by the ffmpeg downloader.
+            opts["external_downloader"] = "ffmpeg"
+
         if FFMPEG_LOCATION:
             opts["ffmpeg_location"] = FFMPEG_LOCATION
 
@@ -700,6 +927,13 @@ class TaskManager:
             task.add_log(f"浏览器 Cookie：{task.cookies_from_browser}")
         if task.referer or task.user_agent:
             task.add_log("已设置自定义请求头（Referer / User-Agent）")
+        if task.proxy:
+            task.add_log(f"代理：{_mask_proxy(task.proxy)}")
+        if has_range:
+            task.add_log(
+                f"下载片段：{_fmt_clock(task.start_time or 0)} - "
+                f"{_fmt_clock(task.end_time)}"
+            )
         if task.concurrent_fragments and task.concurrent_fragments > 1:
             task.add_log(f"并发分片：{task.concurrent_fragments}")
         if task.hls_downloader == "native":

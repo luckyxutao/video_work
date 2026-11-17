@@ -4,6 +4,7 @@ export interface RequestOptions {
   cookies_from_browser?: string
   referer?: string
   user_agent?: string
+  proxy?: string
 }
 
 export interface CreateTaskPayload extends RequestOptions {
@@ -17,6 +18,8 @@ export interface CreateTaskPayload extends RequestOptions {
   audio_format?: string
   concurrent_fragments?: number
   hls_downloader?: string
+  start_time?: string
+  end_time?: string
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -56,6 +59,8 @@ export const api = {
       `/api/tasks/${id}?purge=true&delete_files=true`,
       { method: "DELETE" },
     ),
+  retryTask: (id: string) =>
+    request<TaskSnapshot>(`/api/tasks/${id}/retry`, { method: "POST" }),
   fileUrl: (id: string) => `/api/tasks/${id}/file`,
 }
 

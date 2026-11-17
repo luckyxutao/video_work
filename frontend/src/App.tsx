@@ -120,16 +120,31 @@ function logLineClass(line: string): string {
 
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null)
-  const [url, setUrl] = useState("")
+  const [url, setUrl] = useState(() => {
+    try {
+      return localStorage.getItem("video-work:last-url") ?? ""
+    } catch {
+      return ""
+    }
+  })
   const [parsing, setParsing] = useState(false)
   const [info, setInfo] = useState<VideoInfo | null>(null)
   const [selection, setSelection] = useState("best")
   const [creating, setCreating] = useState(false)
+  const [rangeStart, setRangeStart] = useState("")
+  const [rangeEnd, setRangeEnd] = useState("")
   const [tasks, setTasks] = useState<TaskSnapshot[]>([])
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [cookiesBrowser, setCookiesBrowser] = useState("none")
   const [referer, setReferer] = useState("")
   const [userAgent, setUserAgent] = useState("")
+  const [proxy, setProxy] = useState(() => {
+    try {
+      return localStorage.getItem("video-work:proxy") ?? ""
+    } catch {
+      return ""
+    }
+  })
   const [hlsDownloader, setHlsDownloader] = useState("auto")
   const [concurrentFragments, setConcurrentFragments] = useState("8")
   const streams = useRef<Map<string, EventSource>>(new Map())
@@ -178,6 +193,22 @@ export default function App() {
   }, [watchTask])
 
   useEffect(() => {
+    try {
+      localStorage.setItem("video-work:last-url", url)
+    } catch {
+      // Ignore storage failures (private mode etc.)
+    }
+  }, [url])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("video-work:proxy", proxy)
+    } catch {
+      // Ignore storage failures (private mode etc.)
+    }
+  }, [proxy])
+
+  useEffect(() => {
     api
       .health()
       .then(setHealth)
@@ -212,6 +243,7 @@ export default function App() {
         cookiesBrowser === "none" ? undefined : cookiesBrowser,
       referer: referer.trim() || undefined,
       user_agent: userAgent.trim() || undefined,
+      proxy: proxy.trim() || undefined,
     }
   }
 
@@ -243,6 +275,8 @@ export default function App() {
         ...requestOptions(),
         concurrent_fragments: Number(concurrentFragments) || undefined,
         hls_downloader: hlsDownloader,
+        start_time: rangeStart.trim() || undefined,
+        end_time: rangeEnd.trim() || undefined,
       }
       let payload: CreateTaskPayload
 
@@ -306,6 +340,17 @@ export default function App() {
     }
   }
 
+  async function handleRetry(id: string) {
+    try {
+      const task = await api.retryTask(id)
+      setTasks((prev) => [task, ...prev])
+      watchTask(task.id)
+      toast.success("已开始续传")
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "续传失败")
+    }
+  }
+
   return (
     <div className="min-h-screen bg-muted/30">
       <header className="border-b bg-background">
@@ -365,7 +410,7 @@ export default function App() {
               <Input
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
-                placeholder="粘贴视频链接…"
+                placeholder="粘贴新链接，添加下载任务…"
                 className="sm:flex-1"
               />
               <Button type="submit" disabled={parsing || !url.trim()}>
@@ -459,6 +504,16 @@ export default function App() {
                   </div>
                   <div className="space-y-1 sm:col-span-2">
                     <p className="text-xs text-muted-foreground">
+                      代理地址（可选，HTTP / SOCKS5）
+                    </p>
+                    <Input
+                      value={proxy}
+                      onChange={(event) => setProxy(event.target.value)}
+                      placeholder="http://127.0.0.1:7890"
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <p className="text-xs text-muted-foreground">
                       User-Agent（可选）
                     </p>
                     <Input
@@ -469,7 +524,8 @@ export default function App() {
                   </div>
                   <p className="text-xs text-muted-foreground sm:col-span-2">
                     并发分片只对 HLS/m3u8 的原生下载器生效；如果原生下载失败，
-                    把 HLS 下载器切到 ffmpeg。Cookie 只在本机读取并交给 yt-dlp，
+                    把 HLS 下载器切到 ffmpeg。ffmpeg 不支持 SOCKS 代理，SOCKS
+                    请配合原生 HLS 使用。Cookie 只在本机读取并交给 yt-dlp，
                     不会上传。
                   </p>
                 </div>
@@ -554,6 +610,31 @@ export default function App() {
                     开始下载
                   </Button>
                 </div>
+
+                <div className="space-y-1">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      只下载片段（可选）
+                    </span>
+                    <Input
+                      value={rangeStart}
+                      onChange={(event) => setRangeStart(event.target.value)}
+                      placeholder="开始 00:10:00"
+                      className="h-8 sm:flex-1"
+                    />
+                    <span className="text-xs text-muted-foreground">至</span>
+                    <Input
+                      value={rangeEnd}
+                      onChange={(event) => setRangeEnd(event.target.value)}
+                      placeholder="结束 00:20:00"
+                      className="h-8 sm:flex-1"
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    留空表示下载完整视频。格式 HH:MM:SS 或 MM:SS；片段下载使用
+                    ffmpeg，只下载指定时间段，不支持续传。
+                  </p>
+                </div>
               </div>
             )}
           </CardContent>
@@ -581,6 +662,7 @@ export default function App() {
                   task={task}
                   onCancel={handleCancel}
                   onRemove={handleRemove}
+                  onRetry={handleRetry}
                 />
               ))}
             </div>
@@ -595,10 +677,12 @@ function TaskCard({
   task,
   onCancel,
   onRemove,
+  onRetry,
 }: {
   task: TaskSnapshot
   onCancel: (id: string) => void
   onRemove: (id: string) => void
+  onRetry: (id: string) => void
 }) {
   const meta = STATUS_META[task.status]
   const active =
@@ -639,6 +723,13 @@ function TaskCard({
     }
   }
 
+  const rangeLabel =
+    task.start_time != null || task.end_time != null
+      ? `片段 ${formatDuration(task.start_time ?? 0)}–${
+          task.end_time != null ? formatDuration(task.end_time) : "结尾"
+        }`
+      : null
+
   const progressParts = [
     task.total_bytes
       ? `${formatBytes(task.downloaded_bytes)} / ${formatBytes(task.total_bytes)}`
@@ -656,10 +747,24 @@ function TaskCard({
               {task.title ?? task.url}
             </p>
             <p className="mt-0.5 truncate text-xs text-muted-foreground">
-              {task.filename ??
-                task.format_label ??
-                (task.audio_only ? "仅音频 · MP3" : "自动最佳格式")}
+              {[
+                task.filename ??
+                  task.format_label ??
+                  (task.audio_only ? "仅音频 · MP3" : "自动最佳格式"),
+                rangeLabel,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </p>
+            <a
+              href={task.url}
+              target="_blank"
+              rel="noreferrer"
+              title={task.url}
+              className="mt-0.5 block truncate text-xs text-muted-foreground underline-offset-2 hover:underline"
+            >
+              {task.url}
+            </a>
           </div>
           <Badge variant={meta.variant} className="shrink-0">
             {meta.label}
@@ -735,6 +840,12 @@ function TaskCard({
                   <Download className="size-4" />
                   保存文件
                 </a>
+              </Button>
+            )}
+            {!active && task.status !== "finished" && (
+              <Button size="sm" onClick={() => onRetry(task.id)}>
+                <RefreshCw className="size-4" />
+                继续下载
               </Button>
             )}
             {active && (

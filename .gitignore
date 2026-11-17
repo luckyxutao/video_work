@@ -5,5 +5,7 @@ __pycache__/
 *.pyc
 backend/downloads/
 backend/vendor/
+backend/tasks.json
+backend/tasks.json.tmp
 .DS_Store
 *.local

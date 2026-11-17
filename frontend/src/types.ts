@@ -48,6 +48,8 @@ export interface TaskSnapshot {
   has_file: boolean
   has_partial: boolean
   partial_bytes: number
+  start_time: number | null
+  end_time: number | null
   error: string | null
   created_at: number
   logs: string[]

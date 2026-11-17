@@ -44,6 +44,7 @@ class ParseRequest(BaseModel):
     cookies_from_browser: str | None = None
     referer: str | None = Field(default=None, max_length=2048)
     user_agent: str | None = Field(default=None, max_length=1024)
+    proxy: str | None = Field(default=None, max_length=512)
 
 
 class CreateTaskRequest(BaseModel):
@@ -60,6 +61,9 @@ class CreateTaskRequest(BaseModel):
     user_agent: str | None = Field(default=None, max_length=1024)
     concurrent_fragments: int | None = Field(default=None, ge=1, le=32)
     hls_downloader: str | None = None
+    proxy: str | None = Field(default=None, max_length=512)
+    start_time: str | None = Field(default=None, max_length=32)
+    end_time: str | None = Field(default=None, max_length=32)
 
 
 ALLOWED_BROWSERS = {
@@ -117,6 +121,65 @@ def _header_value(value: str | None) -> str | None:
     return value.strip() or None
 
 
+PROXY_SCHEMES = (
+    "http://",
+    "https://",
+    "socks4://",
+    "socks4a://",
+    "socks5://",
+    "socks5h://",
+)
+
+
+def _normalize_proxy(value: str | None) -> str | None:
+    if not value:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    if not value.lower().startswith(PROXY_SCHEMES):
+        raise HTTPException(
+            status_code=400,
+            detail="代理地址需以 http://、https:// 或 socks5:// 开头",
+        )
+    return value
+
+
+def _parse_time(value: str | None) -> float | None:
+    if not value:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    parts = text.split(":")
+    if len(parts) > 3:
+        raise HTTPException(
+            status_code=400, detail="时间格式应为 HH:MM:SS 或 MM:SS"
+        )
+    try:
+        numbers = [float(part) for part in parts]
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="时间格式应为 HH:MM:SS 或 MM:SS"
+        )
+    seconds = 0.0
+    for number in numbers:
+        seconds = seconds * 60 + number
+    if seconds < 0:
+        raise HTTPException(status_code=400, detail="时间不能为负数")
+    return seconds
+
+
+def _normalize_range(
+    start_value: str | None, end_value: str | None
+) -> tuple[float | None, float | None]:
+    start = _parse_time(start_value)
+    end = _parse_time(end_value)
+    if start is not None and end is not None and end <= start:
+        raise HTTPException(status_code=400, detail="结束时间必须晚于开始时间")
+    return start, end
+
+
 def _check_url(url: str) -> str:
     url = url.strip()
     if not url.startswith(("http://", "https://")):
@@ -154,6 +217,7 @@ async def parse(request: ParseRequest) -> dict[str, Any]:
                 ),
                 referer=_header_value(request.referer),
                 user_agent=_header_value(request.user_agent),
+                proxy=_normalize_proxy(request.proxy),
             ),
             timeout=90,
         )
@@ -166,6 +230,9 @@ async def parse(request: ParseRequest) -> dict[str, Any]:
 @app.post("/api/tasks", status_code=201)
 def create_task(request: CreateTaskRequest) -> dict[str, Any]:
     url = _check_url(request.url)
+    range_start, range_end = _normalize_range(
+        request.start_time, request.end_time
+    )
     try:
         task = manager.create(
             url=url,
@@ -183,6 +250,9 @@ def create_task(request: CreateTaskRequest) -> dict[str, Any]:
             user_agent=_header_value(request.user_agent),
             concurrent_fragments=request.concurrent_fragments,
             hls_downloader=_normalize_hls_downloader(request.hls_downloader),
+            proxy=_normalize_proxy(request.proxy),
+            start_time=range_start,
+            end_time=range_end,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -192,6 +262,17 @@ def create_task(request: CreateTaskRequest) -> dict[str, Any]:
 @app.get("/api/tasks")
 def list_tasks() -> list[dict[str, Any]]:
     return manager.list()
+
+
+@app.post("/api/tasks/{task_id}/retry", status_code=201)
+def retry_task(task_id: str) -> dict[str, Any]:
+    try:
+        task = manager.retry(task_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return task.snapshot()
 
 
 @app.get("/api/tasks/{task_id}")
