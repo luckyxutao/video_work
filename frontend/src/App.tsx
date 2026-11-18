@@ -33,6 +33,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import {
@@ -111,6 +119,15 @@ function formatDescription(format: VideoFormat): string {
   return parts.join(" · ")
 }
 
+function triggerDownload(url: string, filename: string): void {
+  const anchor = document.createElement("a")
+  anchor.href = url
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+}
+
 function logLineClass(line: string): string {
   if (line.includes(" ERROR ")) return "text-red-400"
   if (line.includes(" WARN ")) return "text-amber-300"
@@ -147,7 +164,36 @@ export default function App() {
   })
   const [hlsDownloader, setHlsDownloader] = useState("auto")
   const [concurrentFragments, setConcurrentFragments] = useState("8")
+  const [saveDialog, setSaveDialog] = useState<{
+    id: string
+    kind: "file" | "partial"
+    defaultName: string
+  } | null>(null)
   const streams = useRef<Map<string, EventSource>>(new Map())
+
+  const openSaveDialog = useCallback(
+    (task: TaskSnapshot, kind: "file" | "partial") => {
+      setSaveDialog({
+        id: task.id,
+        kind,
+        defaultName:
+          kind === "file"
+            ? (task.filename ?? "video")
+            : `${task.title ?? task.filename ?? "video"} (部分)`,
+      })
+    },
+    [],
+  )
+
+  function handleSaveFile(filename: string) {
+    if (!saveDialog) return
+    const url =
+      saveDialog.kind === "file"
+        ? api.fileUrl(saveDialog.id, filename)
+        : api.partialUrl(saveDialog.id, filename)
+    triggerDownload(url, filename)
+    setSaveDialog(null)
+  }
 
   const watchTask = useCallback((id: string) => {
     if (streams.current.has(id)) return
@@ -663,12 +709,22 @@ export default function App() {
                   onCancel={handleCancel}
                   onRemove={handleRemove}
                   onRetry={handleRetry}
+                  onSave={openSaveDialog}
                 />
               ))}
             </div>
           )}
         </section>
       </main>
+
+      <SaveFileDialog
+        open={saveDialog !== null}
+        defaultName={saveDialog?.defaultName ?? ""}
+        onOpenChange={(open) => {
+          if (!open) setSaveDialog(null)
+        }}
+        onSave={handleSaveFile}
+      />
     </div>
   )
 }
@@ -678,11 +734,13 @@ function TaskCard({
   onCancel,
   onRemove,
   onRetry,
+  onSave,
 }: {
   task: TaskSnapshot
   onCancel: (id: string) => void
   onRemove: (id: string) => void
   onRetry: (id: string) => void
+  onSave: (task: TaskSnapshot, kind: "file" | "partial") => void
 }) {
   const meta = STATUS_META[task.status]
   const active =
@@ -826,20 +884,20 @@ function TaskCard({
                     播放已下载部分
                   </a>
                 </Button>
-                <Button size="sm" variant="outline" asChild>
-                  <a href={`/api/tasks/${task.id}/partial`}>
-                    <FileDown className="size-4" />
-                    保存原始部分
-                  </a>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onSave(task, "partial")}
+                >
+                  <FileDown className="size-4" />
+                  保存原始部分
                 </Button>
               </>
             )}
             {task.status === "finished" && task.has_file && (
-              <Button size="sm" asChild>
-                <a href={api.fileUrl(task.id)}>
-                  <Download className="size-4" />
-                  保存文件
-                </a>
+              <Button size="sm" onClick={() => onSave(task, "file")}>
+                <Download className="size-4" />
+                保存文件
               </Button>
             )}
             {!active && task.status !== "finished" && (
@@ -921,5 +979,64 @@ function TaskCard({
         )}
       </CardContent>
     </Card>
+  )
+}
+
+function SaveFileDialog({
+  open,
+  defaultName,
+  onOpenChange,
+  onSave,
+}: {
+  open: boolean
+  defaultName: string
+  onOpenChange: (open: boolean) => void
+  onSave: (filename: string) => void
+}) {
+  const [name, setName] = useState(defaultName)
+
+  useEffect(() => {
+    if (open) setName(defaultName)
+  }, [open, defaultName])
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const filename = name.trim()
+    if (!filename) return
+    onSave(filename)
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <DialogHeader>
+            <DialogTitle>保存文件</DialogTitle>
+            <DialogDescription>
+              输入保存的文件名；缺少扩展名时会自动补全原始扩展名。
+            </DialogDescription>
+          </DialogHeader>
+          <Input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder={defaultName}
+            autoFocus
+          />
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+            >
+              取消
+            </Button>
+            <Button type="submit" disabled={!name.trim()}>
+              <Download className="size-4" />
+              保存
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }

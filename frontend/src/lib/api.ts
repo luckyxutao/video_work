@@ -61,7 +61,15 @@ export const api = {
     ),
   retryTask: (id: string) =>
     request<TaskSnapshot>(`/api/tasks/${id}/retry`, { method: "POST" }),
-  fileUrl: (id: string) => `/api/tasks/${id}/file`,
+  fileUrl: (id: string, filename?: string) =>
+    withFilename(`/api/tasks/${id}/file`, filename),
+  partialUrl: (id: string, filename?: string) =>
+    withFilename(`/api/tasks/${id}/partial`, filename),
+}
+
+function withFilename(path: string, filename?: string): string {
+  const name = filename?.trim()
+  return name ? `${path}?filename=${encodeURIComponent(name)}` : path
 }
 
 export function formatBytes(bytes?: number | null): string {

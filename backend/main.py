@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -192,6 +193,30 @@ def _ffmpeg_path() -> str | None:
     return FFMPEG_LOCATION
 
 
+_INVALID_FILENAME_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
+
+
+def _safe_filename(requested: str | None, fallback: str) -> str:
+    """Keep a client-supplied name as a single, filesystem-safe component."""
+    fallback_name = Path(fallback).name or "download"
+    if not requested or not requested.strip():
+        return fallback_name
+
+    name = requested.strip().replace("\\", "/").rsplit("/", 1)[-1]
+    name = _INVALID_FILENAME_CHARS.sub("_", name).strip(" .")
+    if not name:
+        return fallback_name
+
+    fallback_suffix = Path(fallback_name).suffix
+    if not Path(name).suffix and fallback_suffix:
+        name += fallback_suffix
+
+    if len(name) > 180:
+        suffix = Path(name).suffix
+        name = name[: 180 - len(suffix)].rstrip(" .") + suffix
+    return name
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     ffmpeg = _ffmpeg_path()
@@ -334,14 +359,14 @@ async def task_events(task_id: str) -> StreamingResponse:
 
 
 @app.get("/api/tasks/{task_id}/file")
-def download_file(task_id: str) -> FileResponse:
+def download_file(task_id: str, filename: str | None = None) -> FileResponse:
     task = manager.get(task_id)
     if not task or not task.filepath:
         raise HTTPException(status_code=404, detail="文件不存在")
     path = Path(task.filepath)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="文件不存在或已被移动")
-    return FileResponse(path, filename=path.name)
+    return FileResponse(path, filename=_safe_filename(filename, path.name))
 
 
 @app.get("/api/tasks/{task_id}/preview.mp4")
@@ -363,7 +388,7 @@ async def task_preview(task_id: str) -> FileResponse:
 
 
 @app.get("/api/tasks/{task_id}/partial")
-def task_partial(task_id: str) -> FileResponse:
+def task_partial(task_id: str, filename: str | None = None) -> FileResponse:
     task = manager.get(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -372,7 +397,7 @@ def task_partial(task_id: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="没有已下载的部分文件")
     return FileResponse(
         path,
-        filename=path.name,
+        filename=_safe_filename(filename, path.name),
         media_type="application/octet-stream",
     )
 
