@@ -170,6 +170,15 @@ class _TaskPopen(_OriginalPopen):  # type: ignore[misc,name-defined]
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         task = getattr(_download_ctx, "task", None)
         cmd = args[0] if args else None
+        if task is not None and task.direct_connection:
+            # ffmpeg reads http_proxy/https_proxy from its environment, so drop
+            # them to make direct mode truly bypass system/environment proxies.
+            base_env = kwargs.get("env") or os.environ
+            kwargs["env"] = {
+                key: value
+                for key, value in base_env.items()
+                if "proxy" not in key.lower()
+            }
         is_ffmpeg = (
             isinstance(cmd, (list, tuple))
             and bool(cmd)
@@ -292,10 +301,14 @@ def _apply_request_options(
     referer: str | None = None,
     user_agent: str | None = None,
     proxy: str | None = None,
+    direct_connection: bool = True,
 ) -> None:
     if cookies_from_browser:
         opts["cookiesfrombrowser"] = (cookies_from_browser,)
-    if proxy:
+    if direct_connection:
+        # An empty proxy string tells yt-dlp to bypass system proxies.
+        opts["proxy"] = ""
+    elif proxy:
         opts["proxy"] = proxy
     headers: dict[str, str] = {}
     if referer:
@@ -313,6 +326,7 @@ def parse_url(
     referer: str | None = None,
     user_agent: str | None = None,
     proxy: str | None = None,
+    direct_connection: bool = True,
 ) -> dict[str, Any]:
     """Fetch metadata + available formats without downloading."""
     opts: dict[str, Any] = {
@@ -327,6 +341,7 @@ def parse_url(
         referer=referer,
         user_agent=user_agent,
         proxy=proxy,
+        direct_connection=direct_connection,
     )
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -368,6 +383,7 @@ class Task:
     concurrent_fragments: int | None = None
     hls_downloader: str | None = None
     proxy: str | None = None
+    direct_connection: bool = True
     start_time: float | None = None
     end_time: float | None = None
     temp_key: str | None = None
@@ -382,6 +398,7 @@ class Task:
         init=False,
     )
     title: str | None = None
+    output_name: str | None = None
     status: str = "queued"  # queued | downloading | processing | finished | error | cancelled
     percent: float = 0.0
     speed: float | None = None
@@ -405,6 +422,7 @@ class Task:
             "id": self.id,
             "url": self.url,
             "title": self.title,
+            "output_name": self.output_name,
             "format_label": self.format_label,
             "audio_only": self.audio_only,
             "status": self.status,
@@ -429,6 +447,7 @@ class Task:
             "id": self.id,
             "url": self.url,
             "title": self.title,
+            "output_name": self.output_name,
             "format_id": self.format_id,
             "format_label": self.format_label,
             "format_has_audio": self.format_has_audio,
@@ -441,6 +460,7 @@ class Task:
             "concurrent_fragments": self.concurrent_fragments,
             "hls_downloader": self.hls_downloader,
             "proxy": self.proxy,
+            "direct_connection": self.direct_connection,
             "start_time": self.start_time,
             "end_time": self.end_time,
             "temp_key": self.temp_key,
@@ -902,10 +922,16 @@ class TaskManager:
                     concurrent_fragments=item.get("concurrent_fragments"),
                     hls_downloader=item.get("hls_downloader"),
                     proxy=item.get("proxy"),
+                    direct_connection=bool(
+                        # Tasks stored before this flag existed should keep
+                        # using their configured proxy.
+                        item.get("direct_connection", not item.get("proxy"))
+                    ),
                     start_time=item.get("start_time"),
                     end_time=item.get("end_time"),
                     temp_key=item.get("temp_key"),
                     title=item.get("title"),
+                    output_name=item.get("output_name"),
                     status=item.get("status") or "cancelled",
                     percent=float(item.get("percent") or 0),
                     filepath=item.get("filepath"),
@@ -955,6 +981,7 @@ class TaskManager:
         *,
         url: str,
         title: str | None,
+        output_name: str | None = None,
         format_id: str | None,
         format_label: str | None,
         format_has_audio: bool,
@@ -967,6 +994,7 @@ class TaskManager:
         concurrent_fragments: int | None = None,
         hls_downloader: str | None = None,
         proxy: str | None = None,
+        direct_connection: bool = True,
         start_time: float | None = None,
         end_time: float | None = None,
     ) -> Task:
@@ -974,6 +1002,7 @@ class TaskManager:
             id=uuid.uuid4().hex[:12],
             url=url,
             title=title,
+            output_name=output_name,
             format_id=format_id,
             format_label=format_label,
             format_has_audio=format_has_audio,
@@ -986,6 +1015,7 @@ class TaskManager:
             concurrent_fragments=concurrent_fragments,
             hls_downloader=hls_downloader,
             proxy=proxy,
+            direct_connection=direct_connection,
             start_time=start_time,
             end_time=end_time,
         )
@@ -1050,6 +1080,7 @@ class TaskManager:
         return self.create(
             url=task.url,
             title=task.title,
+            output_name=task.output_name,
             format_id=task.format_id,
             format_label=task.format_label,
             format_has_audio=task.format_has_audio,
@@ -1062,6 +1093,7 @@ class TaskManager:
             concurrent_fragments=task.concurrent_fragments,
             hls_downloader=task.hls_downloader,
             proxy=task.proxy,
+            direct_connection=task.direct_connection,
             start_time=task.start_time,
             end_time=task.end_time,
         )
@@ -1190,8 +1222,14 @@ class TaskManager:
             task.add_log("发现未完成的文件，将尝试续传")
 
         suffix = _section_suffix(task)
+        if task.output_name:
+            # A literal % would otherwise start an output-template field.
+            stem = task.output_name.replace("%", "%%")
+            outtmpl = f"{stem}{suffix}.%(ext)s"
+        else:
+            outtmpl = f"%(title)s [%(id)s]{suffix}.%(ext)s"
         opts: dict[str, Any] = {
-            "outtmpl": f"%(title)s [%(id)s]{suffix}.%(ext)s",
+            "outtmpl": outtmpl,
             "paths": {"home": str(DOWNLOAD_DIR), "temp": str(temp_dir)},
             "trim_file_name": 150,
             "noplaylist": True,
@@ -1212,6 +1250,7 @@ class TaskManager:
             referer=task.referer,
             user_agent=task.user_agent,
             proxy=task.proxy,
+            direct_connection=task.direct_connection,
         )
         if task.concurrent_fragments and task.concurrent_fragments > 1:
             opts["concurrent_fragment_downloads"] = task.concurrent_fragments
@@ -1246,8 +1285,12 @@ class TaskManager:
             task.add_log(f"浏览器 Cookie：{task.cookies_from_browser}")
         if task.referer or task.user_agent:
             task.add_log("已设置自定义请求头（Referer / User-Agent）")
-        if task.proxy:
+        if task.direct_connection:
+            task.add_log("网络：直连（忽略系统/环境代理）")
+        elif task.proxy:
             task.add_log(f"代理：{_mask_proxy(task.proxy)}")
+        else:
+            task.add_log("网络：跟随系统代理")
         if has_range:
             task.add_log(
                 f"下载片段：{_fmt_clock(task.start_time or 0)} - "

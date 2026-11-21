@@ -18,11 +18,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from downloader import (
+    AUDIO_EXTS,
     BASE_DIR,
     DOWNLOAD_DIR,
     FFMPEG_LOCATION,
     TERMINAL_STATUSES,
     TaskManager,
+    VIDEO_EXTS,
     build_preview,
     parse_url,
     partial_file,
@@ -47,11 +49,13 @@ class ParseRequest(BaseModel):
     referer: str | None = Field(default=None, max_length=2048)
     user_agent: str | None = Field(default=None, max_length=1024)
     proxy: str | None = Field(default=None, max_length=512)
+    direct_connection: bool = True
 
 
 class CreateTaskRequest(BaseModel):
     url: str = Field(min_length=1, max_length=4096)
     title: str | None = None
+    output_name: str | None = Field(default=None, max_length=200)
     format_id: str | None = None
     format_label: str | None = None
     format_has_audio: bool = False
@@ -64,6 +68,7 @@ class CreateTaskRequest(BaseModel):
     concurrent_fragments: int | None = Field(default=None, ge=1, le=32)
     hls_downloader: str | None = None
     proxy: str | None = Field(default=None, max_length=512)
+    direct_connection: bool = True
     start_time: str | None = Field(default=None, max_length=32)
     end_time: str | None = Field(default=None, max_length=32)
 
@@ -217,6 +222,20 @@ def _safe_filename(requested: str | None, fallback: str) -> str:
     return name
 
 
+def _clean_output_name(value: str | None) -> str | None:
+    """Sanitize the user-supplied download name (used as the file stem)."""
+    if not value:
+        return None
+    name = value.strip().replace("\\", "/").rsplit("/", 1)[-1]
+    name = _INVALID_FILENAME_CHARS.sub("_", name).strip(" .")
+    # The real extension comes from yt-dlp's %(ext)s, so don't double it up.
+    if Path(name).stem and Path(name).suffix.lower() in (VIDEO_EXTS | AUDIO_EXTS):
+        name = Path(name).stem.strip(" .")
+    if not name:
+        return None
+    return name[:160].rstrip(" .")
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     ffmpeg = _ffmpeg_path()
@@ -246,6 +265,7 @@ async def parse(request: ParseRequest) -> dict[str, Any]:
                 referer=_header_value(request.referer),
                 user_agent=_header_value(request.user_agent),
                 proxy=_normalize_proxy(request.proxy),
+                direct_connection=request.direct_connection,
             ),
             timeout=90,
         )
@@ -265,6 +285,7 @@ def create_task(request: CreateTaskRequest) -> dict[str, Any]:
         task = manager.create(
             url=url,
             title=request.title,
+            output_name=_clean_output_name(request.output_name),
             format_id=request.format_id,
             format_label=request.format_label,
             format_has_audio=request.format_has_audio,
@@ -279,6 +300,7 @@ def create_task(request: CreateTaskRequest) -> dict[str, Any]:
             concurrent_fragments=request.concurrent_fragments,
             hls_downloader=_normalize_hls_downloader(request.hls_downloader),
             proxy=_normalize_proxy(request.proxy),
+            direct_connection=request.direct_connection,
             start_time=range_start,
             end_time=range_end,
         )

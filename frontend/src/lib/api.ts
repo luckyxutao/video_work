@@ -5,11 +5,13 @@ export interface RequestOptions {
   referer?: string
   user_agent?: string
   proxy?: string
+  direct_connection?: boolean
 }
 
 export interface CreateTaskPayload extends RequestOptions {
   url: string
   title?: string
+  output_name?: string
   format_id?: string
   format_label?: string
   format_has_audio?: boolean

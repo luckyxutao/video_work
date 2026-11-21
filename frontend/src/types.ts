@@ -36,6 +36,7 @@ export interface TaskSnapshot {
   id: string
   url: string
   title: string | null
+  output_name: string | null
   format_label: string | null
   audio_only: boolean
   status: TaskStatus

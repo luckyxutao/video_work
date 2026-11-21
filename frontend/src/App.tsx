@@ -43,6 +43,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
+import { Switch } from "@/components/ui/switch"
 import {
   Select,
   SelectContent,
@@ -148,6 +149,8 @@ export default function App() {
   const [info, setInfo] = useState<VideoInfo | null>(null)
   const [selection, setSelection] = useState("best")
   const [creating, setCreating] = useState(false)
+  const [nameDialogOpen, setNameDialogOpen] = useState(false)
+  const [downloadName, setDownloadName] = useState("")
   const [rangeStart, setRangeStart] = useState("")
   const [rangeEnd, setRangeEnd] = useState("")
   const [tasks, setTasks] = useState<TaskSnapshot[]>([])
@@ -160,6 +163,13 @@ export default function App() {
       return localStorage.getItem("video-work:proxy") ?? ""
     } catch {
       return ""
+    }
+  })
+  const [directConnection, setDirectConnection] = useState(() => {
+    try {
+      return localStorage.getItem("video-work:direct") !== "0"
+    } catch {
+      return true
     }
   })
   const [hlsDownloader, setHlsDownloader] = useState("auto")
@@ -178,8 +188,8 @@ export default function App() {
         kind,
         defaultName:
           kind === "file"
-            ? (task.filename ?? "video")
-            : `${task.title ?? task.filename ?? "video"} (部分)`,
+            ? (task.output_name ?? task.filename ?? "video")
+            : `${task.output_name ?? task.title ?? task.filename ?? "video"} (部分)`,
       })
     },
     [],
@@ -255,6 +265,14 @@ export default function App() {
   }, [proxy])
 
   useEffect(() => {
+    try {
+      localStorage.setItem("video-work:direct", directConnection ? "1" : "0")
+    } catch {
+      // Ignore storage failures (private mode etc.)
+    }
+  }, [directConnection])
+
+  useEffect(() => {
     api
       .health()
       .then(setHealth)
@@ -289,7 +307,8 @@ export default function App() {
         cookiesBrowser === "none" ? undefined : cookiesBrowser,
       referer: referer.trim() || undefined,
       user_agent: userAgent.trim() || undefined,
-      proxy: proxy.trim() || undefined,
+      proxy: directConnection ? undefined : proxy.trim() || undefined,
+      direct_connection: directConnection,
     }
   }
 
@@ -318,6 +337,7 @@ export default function App() {
       const common: CreateTaskPayload = {
         url: info.webpage_url,
         title: info.title,
+        output_name: downloadName.trim() || undefined,
         ...requestOptions(),
         concurrent_fragments: Number(concurrentFragments) || undefined,
         hls_downloader: hlsDownloader,
@@ -359,6 +379,7 @@ export default function App() {
       const task = await api.createTask(payload)
       setTasks((prev) => [task, ...prev])
       watchTask(task.id)
+      setNameDialogOpen(false)
       toast.success("已加入下载队列")
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "创建任务失败")
@@ -548,6 +569,20 @@ export default function App() {
                       placeholder="https://..."
                     />
                   </div>
+                  <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 sm:col-span-2">
+                    <div className="space-y-0.5">
+                      <p className="text-xs font-medium">直连（不走代理）</p>
+                      <p className="text-xs text-muted-foreground">
+                        开启后忽略代理地址、系统代理和 HTTP(S)_PROXY 环境变量；
+                        关闭后使用下方代理地址，未填写则跟随系统代理。
+                      </p>
+                    </div>
+                    <Switch
+                      checked={directConnection}
+                      onCheckedChange={setDirectConnection}
+                      aria-label="直连（不走代理）"
+                    />
+                  </div>
                   <div className="space-y-1 sm:col-span-2">
                     <p className="text-xs text-muted-foreground">
                       代理地址（可选，HTTP / SOCKS5）
@@ -555,7 +590,12 @@ export default function App() {
                     <Input
                       value={proxy}
                       onChange={(event) => setProxy(event.target.value)}
-                      placeholder="http://127.0.0.1:7890"
+                      placeholder={
+                        directConnection
+                          ? "已开启直连，代理地址不生效"
+                          : "http://127.0.0.1:7890"
+                      }
+                      disabled={directConnection}
                     />
                   </div>
                   <div className="space-y-1 sm:col-span-2">
@@ -647,12 +687,15 @@ export default function App() {
                       )}
                     </SelectContent>
                   </Select>
-                  <Button onClick={handleDownload} disabled={creating}>
-                    {creating ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : (
-                      <Download className="size-4" />
-                    )}
+                  <Button
+                    onClick={() => {
+                      if (!info) return
+                      setDownloadName(info.title)
+                      setNameDialogOpen(true)
+                    }}
+                    disabled={creating}
+                  >
+                    <Download className="size-4" />
                     开始下载
                   </Button>
                 </div>
@@ -716,6 +759,15 @@ export default function App() {
           )}
         </section>
       </main>
+
+      <DownloadNameDialog
+        open={nameDialogOpen}
+        name={downloadName}
+        creating={creating}
+        onNameChange={setDownloadName}
+        onOpenChange={setNameDialogOpen}
+        onConfirm={() => void handleDownload()}
+      />
 
       <SaveFileDialog
         open={saveDialog !== null}
@@ -979,6 +1031,69 @@ function TaskCard({
         )}
       </CardContent>
     </Card>
+  )
+}
+
+function DownloadNameDialog({
+  open,
+  name,
+  creating,
+  onNameChange,
+  onOpenChange,
+  onConfirm,
+}: {
+  open: boolean
+  name: string
+  creating: boolean
+  onNameChange: (name: string) => void
+  onOpenChange: (open: boolean) => void
+  onConfirm: () => void
+}) {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!name.trim() || creating) return
+    onConfirm()
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <DialogHeader>
+            <DialogTitle>开始下载</DialogTitle>
+            <DialogDescription>
+              输入用户名，确认后开始下载；保存文件时会自动带入该名称。
+            </DialogDescription>
+          </DialogHeader>
+          <Input
+            value={name}
+            onChange={(event) => onNameChange(event.target.value)}
+            onFocus={(event) => event.currentTarget.select()}
+            placeholder="输入用户名"
+            maxLength={180}
+            autoFocus
+          />
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={creating}
+              onClick={() => onOpenChange(false)}
+            >
+              取消
+            </Button>
+            <Button type="submit" disabled={creating || !name.trim()}>
+              {creating ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Download className="size-4" />
+              )}
+              确认下载
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 
