@@ -19,6 +19,7 @@ React + FastAPI + yt-dlp 的网页版视频下载工具。
 - 网络设置：默认直连（忽略代理地址、系统代理和 `HTTP(S)_PROXY` 环境变量）；关闭直连后可填写 HTTP / SOCKS5 代理，未填写则跟随系统代理
 - HLS 下载器选择（自动 / 原生多分片 / ffmpeg）与分片并发数（1–32）
 - 任务队列、实时进度 / 速度 / ETA、取消任务、保存文件（可自定义文件名）
+- 下载完成提示里可直接打开下载目录（调用系统文件管理器）
 - 断点续传：暂停后保留临时文件，重新添加相同链接和格式会自动续传
 - 暂停后可播放已下载部分（后端用 ffmpeg 将临时文件 remux 成可播放 MP4），也可下载原始部分文件
 - 实时 yt-dlp 日志面板（下载时自动展开，可复制）
@@ -111,6 +112,7 @@ POST   /api/tasks                创建下载任务
 POST   /api/tasks/{id}/retry     重新创建任务并续传
 GET    /api/tasks                任务列表
 GET    /api/tasks/{id}/events    SSE 实时进度
+POST   /api/tasks/{id}/open-folder  在系统文件管理器中打开下载目录
 GET    /api/tasks/{id}/file      下载成品文件（?filename= 自定义保存名）
 GET    /api/tasks/{id}/preview.mp4  播放已下载部分
 GET    /api/tasks/{id}/partial   下载原始部分文件（?filename= 自定义保存名）

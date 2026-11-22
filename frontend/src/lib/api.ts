@@ -64,6 +64,11 @@ export const api = {
     ),
   retryTask: (id: string) =>
     request<TaskSnapshot>(`/api/tasks/${id}/retry`, { method: "POST" }),
+  openTaskFolder: (id: string) =>
+    request<{ ok: boolean; directory: string }>(
+      `/api/tasks/${id}/open-folder`,
+      { method: "POST" },
+    ),
   fileUrl: (id: string, filename?: string) =>
     withFilename(`/api/tasks/${id}/file`, filename),
   partialUrl: (id: string, filename?: string) =>

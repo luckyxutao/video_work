@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -406,6 +407,46 @@ async def task_events(task_id: str) -> StreamingResponse:
             "X-Accel-Buffering": "no",
         },
     )
+
+
+def _open_directory(path: Path) -> None:
+    if os.name == "nt":
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(
+            ["open", str(path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    else:
+        subprocess.Popen(
+            ["xdg-open", str(path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+@app.post("/api/tasks/{task_id}/open-folder")
+def open_task_folder(task_id: str) -> dict[str, Any]:
+    """Open the task's download directory in the system file manager."""
+    task = manager.get(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    if task.filepath:
+        directory = Path(task.filepath).parent
+    elif task.download_dir:
+        directory = Path(task.download_dir)
+    else:
+        directory = DOWNLOAD_DIR
+
+    if not directory.is_dir():
+        raise HTTPException(status_code=404, detail="下载目录不存在")
+    try:
+        _open_directory(directory)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"无法打开下载目录：{exc}")
+    return {"ok": True, "directory": str(directory)}
 
 
 @app.get("/api/tasks/{task_id}/file")

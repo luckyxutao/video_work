@@ -232,7 +232,27 @@ export default function App() {
         source.close()
         streams.current.delete(id)
         if (snapshot.status === "finished") {
-          toast.success("下载完成", { description: snapshot.filename ?? undefined })
+          toast.success("下载完成", {
+            description: snapshot.filename ?? undefined,
+            duration: 8000,
+            action: {
+              label: (
+                <span className="flex items-center gap-1">
+                  <FolderOpen className="size-3.5" />
+                  打开下载目录
+                </span>
+              ),
+              onClick: () => {
+                api.openTaskFolder(snapshot.id).catch((error) => {
+                  toast.error(
+                    error instanceof Error
+                      ? error.message
+                      : "无法打开下载目录",
+                  )
+                })
+              },
+            },
+          })
         } else if (snapshot.status === "error") {
           toast.error("下载失败", { description: snapshot.error ?? undefined })
         }
