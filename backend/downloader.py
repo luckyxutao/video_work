@@ -375,6 +375,7 @@ class Task:
     format_label: str | None
     format_has_audio: bool
     audio_only: bool
+    download_dir: str | None = None
     quality: str | None = None
     audio_format: str | None = None
     cookies_from_browser: str | None = None
@@ -423,6 +424,7 @@ class Task:
             "url": self.url,
             "title": self.title,
             "output_name": self.output_name,
+            "download_dir": self.download_dir,
             "format_label": self.format_label,
             "audio_only": self.audio_only,
             "status": self.status,
@@ -448,6 +450,7 @@ class Task:
             "url": self.url,
             "title": self.title,
             "output_name": self.output_name,
+            "download_dir": self.download_dir,
             "format_id": self.format_id,
             "format_label": self.format_label,
             "format_has_audio": self.format_has_audio,
@@ -505,7 +508,9 @@ class TaskLogger:
         self.task.add_log(message, level="error")
 
 
-def _resolve_output(ydl: yt_dlp.YoutubeDL, info: dict[str, Any]) -> Path:
+def _resolve_output(
+    ydl: yt_dlp.YoutubeDL, info: dict[str, Any], output_dir: Path
+) -> Path:
     """Find the final file after download / merge / audio extraction."""
     candidates: list[Path] = []
 
@@ -533,7 +538,7 @@ def _resolve_output(ydl: yt_dlp.YoutubeDL, info: dict[str, Any]) -> Path:
     if video_id:
         matches = [
             p
-            for p in DOWNLOAD_DIR.glob(f"*{glob.escape(video_id)}*")
+            for p in output_dir.glob(f"*{glob.escape(video_id)}*")
             if p.is_file()
             and p.suffix.lower() in (VIDEO_EXTS | AUDIO_EXTS)
         ]
@@ -773,7 +778,7 @@ def _trim_hls_playlist(
 
 
 def _native_partial_download(
-    task: Task, opts: dict[str, Any]
+    task: Task, opts: dict[str, Any], output_dir: Path
 ) -> str | None:
     """Download only the requested time range using native HLS fragments."""
     probe_opts = dict(opts)
@@ -849,7 +854,7 @@ def _native_partial_download(
 
         task.add_log("使用原生 HLS 分片下载目标时间段（多分片并发）")
         ydl.process_info(new_info)
-        return str(_resolve_output(ydl, new_info))
+        return str(_resolve_output(ydl, new_info, output_dir))
 
 
 def _download_key(task: Task) -> str:
@@ -914,6 +919,11 @@ class TaskManager:
                     format_label=item.get("format_label"),
                     format_has_audio=bool(item.get("format_has_audio")),
                     audio_only=bool(item.get("audio_only")),
+                    download_dir=(
+                        item.get("download_dir")
+                        if isinstance(item.get("download_dir"), str)
+                        else None
+                    ),
                     quality=item.get("quality"),
                     audio_format=item.get("audio_format"),
                     cookies_from_browser=item.get("cookies_from_browser"),
@@ -982,6 +992,7 @@ class TaskManager:
         url: str,
         title: str | None,
         output_name: str | None = None,
+        download_dir: str | None = None,
         format_id: str | None,
         format_label: str | None,
         format_has_audio: bool,
@@ -1003,6 +1014,7 @@ class TaskManager:
             url=url,
             title=title,
             output_name=output_name,
+            download_dir=download_dir,
             format_id=format_id,
             format_label=format_label,
             format_has_audio=format_has_audio,
@@ -1081,6 +1093,7 @@ class TaskManager:
             url=task.url,
             title=task.title,
             output_name=task.output_name,
+            download_dir=task.download_dir,
             format_id=task.format_id,
             format_label=task.format_label,
             format_has_audio=task.format_has_audio,
@@ -1123,6 +1136,9 @@ class TaskManager:
             self._persist()
 
     def _format_selector(self, task: Task) -> str:
+        # "Auto best" always aims at the best video stream plus the best
+        # audio stream, falling back to the best muxed format when the site
+        # has no separate streams.
         if task.quality:
             height = QUALITY_HEIGHTS.get(task.quality)
             if height:
@@ -1133,7 +1149,8 @@ class TaskManager:
         fid = task.format_id
         if task.format_has_audio:
             return f"{fid}/bv*+ba/b"
-        return f"{fid}+bestaudio/{fid}/bv*+ba/b"
+        # A hand-picked video-only format is paired with the best audio.
+        return f"{fid}+ba/{fid}/bv*+ba/b"
 
     def _download(self, task: Task) -> None:
         if task.cancel_requested:
@@ -1221,6 +1238,18 @@ class TaskManager:
         if resumed:
             task.add_log("发现未完成的文件，将尝试续传")
 
+        # Temp/resume files stay in the default directory; only the finished
+        # file is moved into the user-specified output directory.
+        output_dir = DOWNLOAD_DIR
+        if task.download_dir:
+            output_dir = Path(task.download_dir).expanduser()
+            try:
+                output_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise RuntimeError(
+                    f"无法创建下载目录 {output_dir}：{exc}"
+                ) from exc
+
         suffix = _section_suffix(task)
         if task.output_name:
             # A literal % would otherwise start an output-template field.
@@ -1230,7 +1259,7 @@ class TaskManager:
             outtmpl = f"%(title)s [%(id)s]{suffix}.%(ext)s"
         opts: dict[str, Any] = {
             "outtmpl": outtmpl,
-            "paths": {"home": str(DOWNLOAD_DIR), "temp": str(temp_dir)},
+            "paths": {"home": str(output_dir), "temp": str(temp_dir)},
             "trim_file_name": 150,
             "noplaylist": True,
             "windowsfilenames": True,
@@ -1280,7 +1309,12 @@ class TaskManager:
             opts["format"] = self._format_selector(task)
 
         task.add_log(f"格式：{opts.get('format')}")
-        task.add_log(f"输出目录：{DOWNLOAD_DIR}")
+        if not task.audio_only:
+            if task.format_id and not task.format_has_audio:
+                task.add_log("所选格式没有音轨，将自动合并最佳音轨")
+            elif not task.format_id and not task.quality:
+                task.add_log("自动选择最佳视频流 + 最佳音轨")
+        task.add_log(f"输出目录：{output_dir}")
         if task.cookies_from_browser:
             task.add_log(f"浏览器 Cookie：{task.cookies_from_browser}")
         if task.referer or task.user_agent:
@@ -1387,14 +1421,16 @@ class TaskManager:
                     info = entries[0]
 
                 task.title = info.get("title") or task.title
-                return str(_resolve_output(ydl, info))
+                return str(_resolve_output(ydl, info, output_dir))
 
         succeeded = False
         _download_ctx.task = task
         try:
             if has_range and task.hls_downloader != "ffmpeg":
                 try:
-                    native_path = _native_partial_download(task, opts)
+                    native_path = _native_partial_download(
+                        task, opts, output_dir
+                    )
                 except Exception as exc:  # noqa: BLE001
                     task.add_log(
                         f"原生片段下载失败，回退 ffmpeg：{exc}",

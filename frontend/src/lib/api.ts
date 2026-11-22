@@ -12,6 +12,7 @@ export interface CreateTaskPayload extends RequestOptions {
   url: string
   title?: string
   output_name?: string
+  download_dir?: string
   format_id?: string
   format_label?: string
   format_has_audio?: boolean

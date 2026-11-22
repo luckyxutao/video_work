@@ -14,6 +14,7 @@ import {
   Download,
   FileDown,
   Film,
+  FolderOpen,
   Link2,
   Loader2,
   Pause,
@@ -109,7 +110,7 @@ function formatOptionLabel(format: VideoFormat): string {
   if (format.fps) parts.push(`${Math.round(format.fps)}fps`)
   if (format.ext) parts.push(format.ext)
   if (format.filesize) parts.push(formatBytes(format.filesize))
-  parts.push(format.has_audio ? "含音轨" : "无音轨")
+  parts.push(format.has_audio ? "含音轨" : "自动配最佳音轨")
   return parts.join(" · ")
 }
 
@@ -117,6 +118,7 @@ function formatDescription(format: VideoFormat): string {
   const parts = [format.resolution ?? "视频"]
   if (format.fps) parts.push(`${Math.round(format.fps)}fps`)
   if (format.ext) parts.push(format.ext)
+  if (!format.has_audio) parts.push("自动配最佳音轨")
   return parts.join(" · ")
 }
 
@@ -151,6 +153,13 @@ export default function App() {
   const [creating, setCreating] = useState(false)
   const [nameDialogOpen, setNameDialogOpen] = useState(false)
   const [downloadName, setDownloadName] = useState("")
+  const [downloadDir, setDownloadDir] = useState(() => {
+    try {
+      return localStorage.getItem("video-work:download-dir") ?? ""
+    } catch {
+      return ""
+    }
+  })
   const [rangeStart, setRangeStart] = useState("")
   const [rangeEnd, setRangeEnd] = useState("")
   const [tasks, setTasks] = useState<TaskSnapshot[]>([])
@@ -273,6 +282,14 @@ export default function App() {
   }, [directConnection])
 
   useEffect(() => {
+    try {
+      localStorage.setItem("video-work:download-dir", downloadDir)
+    } catch {
+      // Ignore storage failures (private mode etc.)
+    }
+  }, [downloadDir])
+
+  useEffect(() => {
     api
       .health()
       .then(setHealth)
@@ -300,6 +317,22 @@ export default function App() {
       return true
     })
   }, [info])
+
+  const selectedFormat = useMemo(
+    () => info?.formats.find((format) => format.format_id === selection) ?? null,
+    [info, selection],
+  )
+  const autoAudio = Boolean(
+    selectedFormat?.has_video && !selectedFormat.has_audio,
+  )
+  const formatHint =
+    selection === "best"
+      ? "自动选择最佳视频流和最佳音轨，需要时用 ffmpeg 合并。"
+      : QUALITY_LABELS[selection]
+        ? "在该画质内自动选择最佳视频流和最佳音轨。"
+        : autoAudio
+          ? "该格式没有音轨，下载时会自动合并最佳音轨。"
+          : null
 
   function requestOptions() {
     return {
@@ -338,6 +371,7 @@ export default function App() {
         url: info.webpage_url,
         title: info.title,
         output_name: downloadName.trim() || undefined,
+        download_dir: downloadDir.trim() || undefined,
         ...requestOptions(),
         concurrent_fragments: Number(concurrentFragments) || undefined,
         hls_downloader: hlsDownloader,
@@ -485,6 +519,31 @@ export default function App() {
                 解析
               </Button>
             </form>
+
+            <div className="space-y-1">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                  <FolderOpen className="size-3.5" />
+                  下载目录（全局）
+                </span>
+                <Input
+                  value={downloadDir}
+                  onChange={(event) => setDownloadDir(event.target.value)}
+                  onFocus={(event) => event.currentTarget.select()}
+                  placeholder={
+                    health?.download_dir
+                      ? `默认：${health.download_dir}`
+                      : "留空使用后端默认目录"
+                  }
+                  className="h-8 sm:flex-1"
+                  spellCheck={false}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                所有新任务都下载到这里（自动创建）；留空使用后端默认目录，
+                已添加的任务不受影响。
+              </p>
+            </div>
 
             <div className="rounded-md border">
               <button
@@ -658,7 +717,9 @@ export default function App() {
                       <SelectValue placeholder="选择格式" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="best">自动最佳（视频 + 音频）</SelectItem>
+                      <SelectItem value="best">
+                        自动最佳（最佳视频 + 最佳音频）
+                      </SelectItem>
                       <SelectGroup>
                         <SelectLabel>画质预设</SelectLabel>
                         {Object.entries(QUALITY_LABELS).map(([value, label]) => (
@@ -699,6 +760,10 @@ export default function App() {
                     开始下载
                   </Button>
                 </div>
+
+                {formatHint && (
+                  <p className="text-xs text-muted-foreground">{formatHint}</p>
+                )}
 
                 <div className="space-y-1">
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -875,6 +940,16 @@ function TaskCard({
             >
               {task.url}
             </a>
+            {task.download_dir && (
+              <p
+                title={task.download_dir}
+                className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground"
+              >
+                <FolderOpen className="size-3 shrink-0" />
+                <span className="shrink-0">保存到</span>
+                <span className="truncate">{task.download_dir}</span>
+              </p>
+            )}
           </div>
           <Badge variant={meta.variant} className="shrink-0">
             {meta.label}
@@ -1062,14 +1137,14 @@ function DownloadNameDialog({
           <DialogHeader>
             <DialogTitle>开始下载</DialogTitle>
             <DialogDescription>
-              输入用户名，确认后开始下载；保存文件时会自动带入该名称。
+              确认文件名后开始下载；保存文件时会自动带入该名称。
             </DialogDescription>
           </DialogHeader>
           <Input
             value={name}
             onChange={(event) => onNameChange(event.target.value)}
             onFocus={(event) => event.currentTarget.select()}
-            placeholder="输入用户名"
+            placeholder="文件名"
             maxLength={180}
             autoFocus
           />
@@ -1129,6 +1204,7 @@ function SaveFileDialog({
             <DialogTitle>保存文件</DialogTitle>
             <DialogDescription>
               输入保存的文件名；缺少扩展名时会自动补全原始扩展名。
+              服务器上的文件已保存在任务显示的目录中，这里会通过浏览器另存一份。
             </DialogDescription>
           </DialogHeader>
           <Input

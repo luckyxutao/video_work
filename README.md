@@ -9,6 +9,8 @@ React + FastAPI + yt-dlp 的网页版视频下载工具。
 ## 功能
 
 - 粘贴链接解析：标题、缩略图、时长、上传者、可用格式
+- 全局下载目录：在解析卡片里设置一次，所有新任务自动下载到该目录（自动创建，留空使用后端默认目录）
+- 自动最佳：自动选择最佳视频流 + 最佳音轨，需要时用 ffmpeg 合并；手动选择无音轨的视频格式时也会自动合并最佳音轨
 - 画质预设：自动最佳 / 4K / 2K / 1080p / 720p / 480p / 360p
 - 仅音频：MP3 192kbps / M4A 最佳质量
 - 片段下载：只下载指定起止时间的视频段（格式 `HH:MM:SS` 或 `MM:SS`），HLS 优先走原生分片并发，速度接近完整下载
@@ -97,7 +99,7 @@ cd ../backend && .venv/Scripts/python.exe -m uvicorn main:app --port 8000
 
 | 变量 | 说明 | 默认 |
 | --- | --- | --- |
-| `VIDEO_WORK_DOWNLOAD_DIR` | 下载目录 | `backend/downloads` |
+| `VIDEO_WORK_DOWNLOAD_DIR` | 默认下载目录（全局目录留空时使用） | `backend/downloads` |
 | `FFMPEG_LOCATION` | ffmpeg 路径或目录 | 从 PATH 查找 |
 
 ## 接口

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -56,6 +57,7 @@ class CreateTaskRequest(BaseModel):
     url: str = Field(min_length=1, max_length=4096)
     title: str | None = None
     output_name: str | None = Field(default=None, max_length=200)
+    download_dir: str | None = Field(default=None, max_length=1024)
     format_id: str | None = None
     format_label: str | None = None
     format_has_audio: bool = False
@@ -222,6 +224,31 @@ def _safe_filename(requested: str | None, fallback: str) -> str:
     return name
 
 
+def _normalize_download_dir(value: str | None) -> str | None:
+    """Validate a user-supplied output directory (absolute path, writable)."""
+    if not value or not value.strip():
+        return None
+    # Tolerate paths pasted with surrounding quotes ("E:\Videos").
+    raw = value.strip().strip('"').strip("'").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise HTTPException(
+            status_code=400,
+            detail="下载目录请填写绝对路径，例如 E:\\Videos 或 /home/user/Videos",
+        )
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"无法创建下载目录：{exc}")
+    if not path.is_dir():
+        raise HTTPException(status_code=400, detail="下载目录不是文件夹")
+    if not os.access(path, os.W_OK):
+        raise HTTPException(status_code=400, detail="下载目录不可写")
+    return str(path.resolve())
+
+
 def _clean_output_name(value: str | None) -> str | None:
     """Sanitize the user-supplied download name (used as the file stem)."""
     if not value:
@@ -286,6 +313,7 @@ def create_task(request: CreateTaskRequest) -> dict[str, Any]:
             url=url,
             title=request.title,
             output_name=_clean_output_name(request.output_name),
+            download_dir=_normalize_download_dir(request.download_dir),
             format_id=request.format_id,
             format_label=request.format_label,
             format_has_audio=request.format_has_audio,
