@@ -8,8 +8,10 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
 from fastapi import FastAPI, HTTPException
@@ -190,6 +192,63 @@ def _normalize_range(
     return start, end
 
 
+SEGMENT_SUFFIXES = (".ts", ".m4s", ".cmfv", ".cmfa")
+
+
+def _segment_url_message(url: str) -> str | None:
+    """Explain why a single HLS/DASH segment cannot be parsed as a video."""
+    if not urlparse(url).path.lower().endswith(SEGMENT_SUFFIXES):
+        return None
+    return (
+        "这个链接是单独的视频分片（如 .ts），不是 m3u8 播放列表。"
+        "完整视频由清单里的多个分片组成，单个分片无法还原整段视频。\n"
+        "请打开浏览器开发者工具的 Network 面板，按 m3u8（DASH 站点为 mpd）过滤，"
+        "复制完整清单链接（含 sk/se 等查询参数）；或直接粘贴视频页面链接。"
+    )
+
+
+def _expired_url_message(url: str) -> str | None:
+    """Detect expired signed m3u8/MPD URLs before wasting a request."""
+    parsed = urlparse(url)
+    if not parsed.path.lower().endswith((".m3u8", ".mpd")):
+        return None
+    params = parse_qs(parsed.query)
+    for key in ("se", "expires", "expire", "expiry", "deadline"):
+        for raw in params.get(key, []):
+            if not raw.isdigit():
+                continue
+            value = int(raw)
+            if len(raw) == 13:
+                value //= 1000
+            if not 1_000_000_000 <= value <= 10_000_000_000:
+                continue
+            if value < time.time():
+                when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(value))
+                return f"链接签名已于 {when} 过期，请重新从页面复制最新的 m3u8 链接。"
+    return None
+
+
+def _parse_failure_detail(exc: Exception) -> str:
+    detail = f"解析失败：{exc}"
+    message = str(exc)
+    lowered = message.lower()
+    if "410" in message or "gone" in lowered:
+        detail += (
+            "\n提示：服务器返回 410 Gone，通常表示链接已失效、被一次性使用，"
+            "或请求头/会话不匹配。请重新从页面复制最新的 m3u8 链接；"
+            "如果浏览器能正常打开，请在高级选项填写页面 Referer、浏览器 "
+            "User-Agent，或读取浏览器 Cookie 后重试。"
+        )
+    elif "403" in message or "forbidden" in lowered:
+        detail += (
+            "\n提示：服务器拒绝访问（403），请尝试填写页面 Referer、"
+            "浏览器 User-Agent，或读取浏览器 Cookie。"
+        )
+    elif "timed out" in lowered or "timeout" in lowered:
+        detail += "\n提示：连接超时；如需代理，请关闭「直连」并填写代理。"
+    return detail
+
+
 def _check_url(url: str) -> str:
     url = url.strip()
     if not url.startswith(("http://", "https://")):
@@ -281,7 +340,15 @@ def health() -> dict[str, Any]:
 
 @app.post("/api/parse")
 async def parse(request: ParseRequest) -> dict[str, Any]:
-    url = _check_url(request.url)
+    raw_url = request.url.strip()
+    # Check before scheme validation so a bare segment path gets a clear hint.
+    segment_message = _segment_url_message(raw_url)
+    if segment_message:
+        raise HTTPException(status_code=400, detail=segment_message)
+    url = _check_url(raw_url)
+    expired_message = _expired_url_message(url)
+    if expired_message:
+        raise HTTPException(status_code=400, detail=expired_message)
     try:
         return await asyncio.wait_for(
             asyncio.to_thread(
@@ -300,7 +367,7 @@ async def parse(request: ParseRequest) -> dict[str, Any]:
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail="解析超时，请检查网络或稍后重试")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=400, detail=f"解析失败：{exc}")
+        raise HTTPException(status_code=400, detail=_parse_failure_detail(exc))
 
 
 @app.post("/api/tasks", status_code=201)

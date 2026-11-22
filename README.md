@@ -169,6 +169,9 @@ DELETE /api/tasks/{id}?purge=true&delete_files=true  删除任务及临时文件
   `[download] 3.5MiB · 1.2MiB/s · 已用 00:12`；能拿到总大小时会改为
   `[download] 42.3% (3.5MiB/8.2MiB) · 1.2MiB/s · 已用 00:12`。
 - 日志可能包含带签名的临时链接等请求细节，只在本地页面显示。
+- 部分站点播放时会发出很多 `.ts`、`.m4s` 分片请求；请粘贴页面链接，或 Network 面板里完整的 `.m3u8` / `.mpd` 清单链接（含 `sk`、`se` 等参数），单个分片无法还原完整视频。
+- 带 `se`、`expires` 等签名的清单链接会过期；解析失败时请重新从页面复制最新链接。
+- 解析或下载出现 410 / 403 时，通常是签名链接失效、被一次性使用，或缺少页面 Referer / 浏览器 User-Agent / Cookie；请在高级选项补齐后重试。
 - 任务记录持久化在 `backend/tasks.json`（含 URL、Referer/User-Agent，已加入 `.gitignore`）。
 - 使用 `--reload` 时，修改后端代码会重启服务，未完成的任务随后会自动续传；下载长任务时建议去掉 `--reload`。
 - 单个任务按视频下载，暂不支持播放列表批量下载。

@@ -133,6 +133,22 @@ class DownloadCancelled(Exception):
     """Raised inside yt-dlp hooks to abort a running download."""
 
 
+def _download_error_hint(message: str) -> str | None:
+    lowered = message.lower()
+    if "410" in message or "gone" in lowered:
+        return (
+            "服务器返回 410 Gone：链接可能已失效或被一次性使用，"
+            "也可能缺少正确的 Referer / User-Agent / Cookie。"
+            "请重新解析并填写对应请求头后重试。"
+        )
+    if "403" in message or "forbidden" in lowered:
+        return (
+            "服务器拒绝访问（403）：请尝试填写 Referer / User-Agent，"
+            "或在高级选项读取浏览器 Cookie。"
+        )
+    return None
+
+
 _download_ctx = threading.local()
 _OriginalPopen = _ytdlp_external.Popen
 
@@ -249,8 +265,17 @@ def _clean_formats(info: dict[str, Any]) -> list[dict[str, Any]]:
     for f in info.get("formats") or []:
         vcodec = f.get("vcodec")
         acodec = f.get("acodec")
-        has_video = vcodec not in (None, "none")
-        has_audio = acodec not in (None, "none")
+        ext = f.get("ext")
+        protocol = str(f.get("protocol") or "")
+        # Skip storyboards / metadata pseudo-formats.
+        if protocol.startswith("mhtml") or ext in ("mhtml", "html", "json"):
+            continue
+        # Unknown codecs (None) count as present, matching yt-dlp's own
+        # format selectors. A media-only HLS playlist (no #EXT-X-STREAM-INF)
+        # exposes exactly one such muxed format; dropping it would make the
+        # UI think the video has no video formats at all.
+        has_video = vcodec != "none"
+        has_audio = acodec != "none"
         if not has_video and not has_audio:
             continue
 
@@ -1126,6 +1151,9 @@ class TaskManager:
                 if task._ffmpeg_tail:
                     tail = "\n".join(list(task._ffmpeg_tail)[-6:])
                     detail = f"{detail}\n{tail}"
+                hint = _download_error_hint(detail)
+                if hint:
+                    detail = f"{detail}\n提示：{hint}"
                 task.error = detail
                 task.add_log(detail, level="error")
         finally:
