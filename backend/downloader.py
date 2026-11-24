@@ -442,6 +442,17 @@ class Task:
         default_factory=threading.Lock, repr=False, compare=False, init=False
     )
 
+    def output_dir(self) -> Path:
+        """Directory that receives the finished file (base dir + folder)."""
+        directory = (
+            Path(self.download_dir).expanduser()
+            if self.download_dir
+            else DOWNLOAD_DIR
+        )
+        if self.output_name:
+            directory = directory / self.output_name
+        return directory
+
     def snapshot(self) -> dict[str, Any]:
         path = Path(self.filepath) if self.filepath else None
         return {
@@ -459,6 +470,7 @@ class Task:
             "downloaded_bytes": self.downloaded_bytes,
             "total_bytes": self.total_bytes,
             "filename": path.name if path else None,
+            "save_dir": str(path.parent if path else self.output_dir()),
             "has_file": bool(path and path.exists()),
             "error": self.error,
             "created_at": self.created_at,
@@ -1267,24 +1279,19 @@ class TaskManager:
             task.add_log("发现未完成的文件，将尝试续传")
 
         # Temp/resume files stay in the default directory; only the finished
-        # file is moved into the user-specified output directory.
-        output_dir = DOWNLOAD_DIR
-        if task.download_dir:
-            output_dir = Path(task.download_dir).expanduser()
-            try:
-                output_dir.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                raise RuntimeError(
-                    f"无法创建下载目录 {output_dir}：{exc}"
-                ) from exc
+        # file is moved into the user-specified output directory. The name
+        # entered in the UI becomes a per-task folder, and the file inside
+        # keeps yt-dlp's natural title-based name.
+        output_dir = task.output_dir()
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise RuntimeError(
+                f"无法创建下载目录 {output_dir}：{exc}"
+            ) from exc
 
         suffix = _section_suffix(task)
-        if task.output_name:
-            # A literal % would otherwise start an output-template field.
-            stem = task.output_name.replace("%", "%%")
-            outtmpl = f"{stem}{suffix}.%(ext)s"
-        else:
-            outtmpl = f"%(title)s [%(id)s]{suffix}.%(ext)s"
+        outtmpl = f"%(title)s [%(id)s]{suffix}.%(ext)s"
         opts: dict[str, Any] = {
             "outtmpl": outtmpl,
             "paths": {"home": str(output_dir), "temp": str(temp_dir)},

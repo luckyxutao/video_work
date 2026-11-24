@@ -62,6 +62,7 @@ import {
   formatSpeed,
   type CreateTaskPayload,
 } from "@/lib/api"
+import { playFinishedBeep, primeSound } from "@/lib/sound"
 import { cn } from "@/lib/utils"
 import type {
   Health,
@@ -197,8 +198,8 @@ export default function App() {
         kind,
         defaultName:
           kind === "file"
-            ? (task.output_name ?? task.filename ?? "video")
-            : `${task.output_name ?? task.title ?? task.filename ?? "video"} (部分)`,
+            ? (task.filename ?? task.output_name ?? "video")
+            : `${task.filename ?? task.title ?? task.output_name ?? "video"} (部分)`,
       })
     },
     [],
@@ -232,6 +233,7 @@ export default function App() {
         source.close()
         streams.current.delete(id)
         if (snapshot.status === "finished") {
+          playFinishedBeep()
           toast.success("下载完成", {
             description: snapshot.filename ?? undefined,
             duration: 8000,
@@ -385,6 +387,7 @@ export default function App() {
 
   async function handleDownload() {
     if (!info) return
+    primeSound()
     setCreating(true)
     try {
       const common: CreateTaskPayload = {
@@ -462,6 +465,7 @@ export default function App() {
   }
 
   async function handleRetry(id: string) {
+    primeSound()
     try {
       const task = await api.retryTask(id)
       setTasks((prev) => [task, ...prev])
@@ -960,14 +964,14 @@ function TaskCard({
             >
               {task.url}
             </a>
-            {task.download_dir && (
+            {(task.download_dir || task.output_name) && (
               <p
-                title={task.download_dir}
+                title={task.save_dir}
                 className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground"
               >
                 <FolderOpen className="size-3 shrink-0" />
                 <span className="shrink-0">保存到</span>
-                <span className="truncate">{task.download_dir}</span>
+                <span className="truncate">{task.save_dir}</span>
               </p>
             )}
           </div>
@@ -1157,14 +1161,14 @@ function DownloadNameDialog({
           <DialogHeader>
             <DialogTitle>开始下载</DialogTitle>
             <DialogDescription>
-              确认文件名后开始下载；保存文件时会自动带入该名称。
+              输入文件夹名称，下载的文件会保存到该文件夹中。
             </DialogDescription>
           </DialogHeader>
           <Input
             value={name}
             onChange={(event) => onNameChange(event.target.value)}
             onFocus={(event) => event.currentTarget.select()}
-            placeholder="文件名"
+            placeholder="文件夹名称"
             maxLength={180}
             autoFocus
           />

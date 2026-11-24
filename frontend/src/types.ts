@@ -47,6 +47,7 @@ export interface TaskSnapshot {
   downloaded_bytes: number
   total_bytes: number | null
   filename: string | null
+  save_dir: string
   has_file: boolean
   has_partial: boolean
   partial_bytes: number

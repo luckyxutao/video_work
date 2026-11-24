@@ -310,7 +310,7 @@ def _normalize_download_dir(value: str | None) -> str | None:
 
 
 def _clean_output_name(value: str | None) -> str | None:
-    """Sanitize the user-supplied download name (used as the file stem)."""
+    """Sanitize the user-supplied name (used as the per-task folder)."""
     if not value:
         return None
     name = value.strip().replace("\\", "/").rsplit("/", 1)[-1]
@@ -502,10 +502,8 @@ def open_task_folder(task_id: str) -> dict[str, Any]:
 
     if task.filepath:
         directory = Path(task.filepath).parent
-    elif task.download_dir:
-        directory = Path(task.download_dir)
     else:
-        directory = DOWNLOAD_DIR
+        directory = task.output_dir()
 
     if not directory.is_dir():
         raise HTTPException(status_code=404, detail="下载目录不存在")
