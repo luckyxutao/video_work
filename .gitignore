@@ -7,5 +7,7 @@ backend/downloads/
 backend/vendor/
 backend/tasks.json
 backend/tasks.json.tmp
+backend/history.json
+backend/history.json.tmp
 .DS_Store
 *.local

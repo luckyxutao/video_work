@@ -58,6 +58,20 @@ export interface TaskSnapshot {
   logs: string[]
 }
 
+export interface HistoryRecord {
+  id: string
+  task_id: string | null
+  url: string
+  title: string | null
+  format_label: string | null
+  filename: string
+  filepath: string
+  save_dir: string
+  size: number | null
+  finished_at: number
+  file_exists: boolean
+}
+
 export interface Health {
   ok: boolean
   yt_dlp: string

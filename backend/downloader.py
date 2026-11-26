@@ -23,6 +23,8 @@ import yt_dlp
 from yt_dlp.downloader import external as _ytdlp_external
 from yt_dlp.networking import Request
 
+from history import history_store
+
 try:
     import Cryptodome  # noqa: F401
 
@@ -1004,6 +1006,12 @@ class TaskManager:
                     task.partial_bytes = partial.stat().st_size
                 except OSError:
                     task.partial_bytes = 0
+            if (
+                history_store.was_missing
+                and task.status == "finished"
+                and task.filepath
+            ):
+                history_store.seed(task)
             self._tasks[task.id] = task
             restored = True
         if restored:
@@ -1541,5 +1549,6 @@ class TaskManager:
                 )
 
         task.percent = 100.0
+        history_store.record(task)
         task.status = "finished"
         task.add_log(f"下载完成：{Path(task.filepath).name}")

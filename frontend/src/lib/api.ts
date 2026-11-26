@@ -1,4 +1,4 @@
-import type { Health, TaskSnapshot, VideoInfo } from "@/types"
+import type { Health, HistoryRecord, TaskSnapshot, VideoInfo } from "@/types"
 
 export interface RequestOptions {
   cookies_from_browser?: string
@@ -67,6 +67,17 @@ export const api = {
   openTaskFolder: (id: string) =>
     request<{ ok: boolean; directory: string }>(
       `/api/tasks/${id}/open-folder`,
+      { method: "POST" },
+    ),
+  listHistory: (url?: string) =>
+    request<{ records: HistoryRecord[] }>(
+      url ? `/api/history?url=${encodeURIComponent(url)}` : "/api/history",
+    ),
+  removeHistory: (id: string) =>
+    request<{ ok: boolean }>(`/api/history/${id}`, { method: "DELETE" }),
+  openHistoryFolder: (id: string) =>
+    request<{ ok: boolean; directory: string }>(
+      `/api/history/${id}/open-folder`,
       { method: "POST" },
     ),
   fileUrl: (id: string, filename?: string) =>

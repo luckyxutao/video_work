@@ -33,6 +33,7 @@ from downloader import (
     parse_url,
     partial_file,
 )
+from history import history_store
 
 app = FastAPI(title="Video Work API")
 
@@ -505,6 +506,39 @@ def open_task_folder(task_id: str) -> dict[str, Any]:
     else:
         directory = task.output_dir()
 
+    if not directory.is_dir():
+        raise HTTPException(status_code=404, detail="下载目录不存在")
+    try:
+        _open_directory(directory)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"无法打开下载目录：{exc}")
+    return {"ok": True, "directory": str(directory)}
+
+
+@app.get("/api/history")
+def list_history(url: str | None = None) -> dict[str, Any]:
+    """Download records, optionally filtered by the exact task URL."""
+    return {"records": history_store.list(url)}
+
+
+@app.delete("/api/history/{record_id}")
+def remove_history(record_id: str) -> dict[str, Any]:
+    if not history_store.remove(record_id):
+        raise HTTPException(status_code=404, detail="记录不存在")
+    return {"ok": True}
+
+
+@app.post("/api/history/{record_id}/open-folder")
+def open_history_folder(record_id: str) -> dict[str, Any]:
+    record = history_store.get(record_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="记录不存在")
+    raw_dir = record.get("save_dir")
+    if not raw_dir and record.get("filepath"):
+        raw_dir = str(Path(record["filepath"]).parent)
+    if not raw_dir:
+        raise HTTPException(status_code=404, detail="下载目录不存在")
+    directory = Path(raw_dir)
     if not directory.is_dir():
         raise HTTPException(status_code=404, detail="下载目录不存在")
     try:

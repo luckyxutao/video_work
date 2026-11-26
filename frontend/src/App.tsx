@@ -15,6 +15,7 @@ import {
   FileDown,
   Film,
   FolderOpen,
+  History,
   Link2,
   Loader2,
   Pause,
@@ -66,6 +67,7 @@ import { playFinishedBeep, primeSound } from "@/lib/sound"
 import { cn } from "@/lib/utils"
 import type {
   Health,
+  HistoryRecord,
   TaskSnapshot,
   TaskStatus,
   VideoFormat,
@@ -132,6 +134,11 @@ function triggerDownload(url: string, filename: string): void {
   anchor.remove()
 }
 
+function folderName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] ?? path
+}
+
 function logLineClass(line: string): string {
   if (line.includes(" ERROR ")) return "text-red-400"
   if (line.includes(" WARN ")) return "text-amber-300"
@@ -164,6 +171,8 @@ export default function App() {
   const [rangeStart, setRangeStart] = useState("")
   const [rangeEnd, setRangeEnd] = useState("")
   const [tasks, setTasks] = useState<TaskSnapshot[]>([])
+  const [history, setHistory] = useState<HistoryRecord[]>([])
+  const [showHistory, setShowHistory] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [cookiesBrowser, setCookiesBrowser] = useState("none")
   const [referer, setReferer] = useState("")
@@ -215,6 +224,15 @@ export default function App() {
     setSaveDialog(null)
   }
 
+  const refreshHistory = useCallback(async () => {
+    try {
+      const data = await api.listHistory()
+      setHistory(data.records)
+    } catch {
+      // Backend not up yet; the history panel stays empty.
+    }
+  }, [])
+
   const watchTask = useCallback((id: string) => {
     if (streams.current.has(id)) return
     const source = new EventSource(`/api/tasks/${id}/events`)
@@ -234,6 +252,7 @@ export default function App() {
         streams.current.delete(id)
         if (snapshot.status === "finished") {
           playFinishedBeep()
+          void refreshHistory()
           toast.success("下载完成", {
             description: snapshot.filename ?? undefined,
             duration: 8000,
@@ -265,7 +284,11 @@ export default function App() {
       source.close()
       streams.current.delete(id)
     }
-  }, [])
+  }, [refreshHistory])
+
+  useEffect(() => {
+    void refreshHistory()
+  }, [refreshHistory])
 
   const refreshTasks = useCallback(async () => {
     try {
@@ -390,6 +413,22 @@ export default function App() {
     primeSound()
     setCreating(true)
     try {
+      let previous: HistoryRecord[] = []
+      try {
+        previous = (await api.listHistory(info.webpage_url)).records
+      } catch {
+        // A failed history lookup should not block a download.
+      }
+      if (previous.length > 0) {
+        const record = previous[0]
+        const when = new Date(record.finished_at * 1000).toLocaleString()
+        const fileState = record.file_exists ? "文件仍在" : "文件已删除"
+        const proceed = window.confirm(
+          `该视频已于 ${when} 下载过（${record.format_label ?? "未知格式"}，${fileState}）。\n仍要重新下载吗？`,
+        )
+        if (!proceed) return
+      }
+
       const common: CreateTaskPayload = {
         url: info.webpage_url,
         title: info.title,
@@ -473,6 +512,25 @@ export default function App() {
       toast.success("已开始续传")
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "续传失败")
+    }
+  }
+
+  async function handleRemoveHistory(record: HistoryRecord) {
+    if (!window.confirm("删除这条下载记录？已下载的文件不会被删除。")) return
+    try {
+      await api.removeHistory(record.id)
+      setHistory((prev) => prev.filter((item) => item.id !== record.id))
+      toast.success("已删除下载记录")
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "删除记录失败")
+    }
+  }
+
+  async function handleOpenHistoryFolder(record: HistoryRecord) {
+    try {
+      await api.openHistoryFolder(record.id)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "无法打开下载目录")
     }
   }
 
@@ -847,6 +905,49 @@ export default function App() {
             </div>
           )}
         </section>
+
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setShowHistory((value) => !value)}
+              className="flex items-center gap-2 text-sm font-semibold"
+            >
+              <History className="size-4" />
+              下载记录
+              <span className="text-xs font-normal text-muted-foreground">
+                {history.length > 0 ? `${history.length} 条` : "暂无"}
+              </span>
+              {showHistory ? (
+                <ChevronUp className="size-3.5 text-muted-foreground" />
+              ) : (
+                <ChevronDown className="size-3.5 text-muted-foreground" />
+              )}
+            </button>
+            <Button variant="ghost" size="sm" onClick={() => void refreshHistory()}>
+              <RefreshCw className="size-3.5" />
+              刷新
+            </Button>
+          </div>
+
+          {showHistory &&
+            (history.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-8 text-center text-sm text-muted-foreground">
+                还没有下载记录；下载完成后会自动记录，删除文件后记录仍会保留。
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {history.map((record) => (
+                  <HistoryRow
+                    key={record.id}
+                    record={record}
+                    onOpenFolder={handleOpenHistoryFolder}
+                    onRemove={handleRemoveHistory}
+                  />
+                ))}
+              </div>
+            ))}
+        </section>
       </main>
 
       <DownloadNameDialog
@@ -922,6 +1023,16 @@ function TaskCard({
     }
   }
 
+  async function copySaveDir() {
+    const name = folderName(task.save_dir)
+    try {
+      await navigator.clipboard.writeText(name)
+      toast.success("文件夹名已复制", { description: name })
+    } catch {
+      toast.error("复制失败，请手动选择文本")
+    }
+  }
+
   const rangeLabel =
     task.start_time != null || task.end_time != null
       ? `片段 ${formatDuration(task.start_time ?? 0)}–${
@@ -964,16 +1075,17 @@ function TaskCard({
             >
               {task.url}
             </a>
-            {(task.download_dir || task.output_name) && (
-              <p
-                title={task.save_dir}
-                className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground"
-              >
-                <FolderOpen className="size-3 shrink-0" />
-                <span className="shrink-0">保存到</span>
-                <span className="truncate">{task.save_dir}</span>
-              </p>
-            )}
+            <button
+              type="button"
+              onClick={() => void copySaveDir()}
+              title={`点击复制文件夹名：${folderName(task.save_dir)}`}
+              className="group mt-0.5 flex max-w-full items-center gap-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <FolderOpen className="size-3 shrink-0" />
+              <span className="shrink-0">保存到</span>
+              <span className="truncate">{task.save_dir}</span>
+              <Copy className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
+            </button>
           </div>
           <Badge variant={meta.variant} className="shrink-0">
             {meta.label}
@@ -1253,5 +1365,70 @@ function SaveFileDialog({
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function HistoryRow({
+  record,
+  onOpenFolder,
+  onRemove,
+}: {
+  record: HistoryRecord
+  onOpenFolder: (record: HistoryRecord) => void
+  onRemove: (record: HistoryRecord) => void
+}) {
+  const detail = [
+    record.format_label,
+    record.size ? formatBytes(record.size) : null,
+    new Date(record.finished_at * 1000).toLocaleString(),
+  ]
+    .filter(Boolean)
+    .join(" · ")
+
+  return (
+    <Card>
+      <CardContent className="space-y-2 p-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <p className="truncate text-sm font-medium">
+              {record.title ?? record.filename}
+            </p>
+            <p className="truncate text-xs text-muted-foreground">{detail}</p>
+            <p
+              title={record.filepath}
+              className="flex items-center gap-1 text-xs text-muted-foreground"
+            >
+              <FolderOpen className="size-3 shrink-0" />
+              <span className="truncate">{record.save_dir}</span>
+            </p>
+          </div>
+          <Badge
+            variant={record.file_exists ? "secondary" : "outline"}
+            className="shrink-0"
+          >
+            {record.file_exists ? "文件存在" : "文件已删除"}
+          </Badge>
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => onOpenFolder(record)}
+          >
+            <FolderOpen className="size-4" />
+            打开目录
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-muted-foreground"
+            onClick={() => onRemove(record)}
+          >
+            <Trash2 className="size-4" />
+            删除记录
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
   )
 }

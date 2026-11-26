@@ -19,7 +19,9 @@ React + FastAPI + yt-dlp 的网页版视频下载工具。
 - 网络设置：默认直连（忽略代理地址、系统代理和 `HTTP(S)_PROXY` 环境变量）；关闭直连后可填写 HTTP / SOCKS5 代理，未填写则跟随系统代理
 - HLS 下载器选择（自动 / 原生多分片 / ffmpeg）与分片并发数（1–32）
 - 任务队列、实时进度 / 速度 / ETA、取消任务、保存文件（可自定义文件名）
-- 下载完成提示里可直接打开下载目录（调用系统文件管理器）
+- 自定义文件夹：开始下载时输入名称，文件保存到下载目录下同名子文件夹
+- 下载完成提示音（短促“滴”声），提示里可直接打开下载目录（调用系统文件管理器）
+- 下载记录：完成后持久保存链接和保存路径，删除任务或文件后记录仍保留；再次下载同一地址会先提示（m3u8 / m3u / mpd 地址忽略时效 token 比对），记录可单独删除
 - 断点续传：暂停后保留临时文件，重新添加相同链接和格式会自动续传
 - 暂停后可播放已下载部分（后端用 ffmpeg 将临时文件 remux 成可播放 MP4），也可下载原始部分文件
 - 实时 yt-dlp 日志面板（下载时自动展开，可复制）
@@ -31,6 +33,7 @@ React + FastAPI + yt-dlp 的网页版视频下载工具。
 backend/     FastAPI + yt-dlp 封装
   main.py        接口路由、SSE 进度
   downloader.py  解析、任务队列、下载
+  history.py     下载记录持久化（history.json）
 frontend/    Vite + React + TS + Tailwind + shadcn/ui
 ```
 
@@ -118,6 +121,9 @@ GET    /api/tasks/{id}/preview.mp4  播放已下载部分
 GET    /api/tasks/{id}/partial   下载原始部分文件（?filename= 自定义保存名）
 DELETE /api/tasks/{id}           暂停任务
 DELETE /api/tasks/{id}?purge=true&delete_files=true  删除任务及临时文件
+GET    /api/history              下载记录（?url= 查询该地址是否下载过）
+DELETE /api/history/{id}         删除下载记录（不删除文件）
+POST   /api/history/{id}/open-folder  打开记录对应的下载目录
 ```
 
 ## 断点续传
