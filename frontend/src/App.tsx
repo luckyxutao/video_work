@@ -253,27 +253,6 @@ export default function App() {
         if (snapshot.status === "finished") {
           playFinishedBeep()
           void refreshHistory()
-          toast.success("下载完成", {
-            description: snapshot.filename ?? undefined,
-            duration: 8000,
-            action: {
-              label: (
-                <span className="flex items-center gap-1">
-                  <FolderOpen className="size-3.5" />
-                  打开下载目录
-                </span>
-              ),
-              onClick: () => {
-                api.openTaskFolder(snapshot.id).catch((error) => {
-                  toast.error(
-                    error instanceof Error
-                      ? error.message
-                      : "无法打开下载目录",
-                  )
-                })
-              },
-            },
-          })
         } else if (snapshot.status === "error") {
           toast.error("下载失败", { description: snapshot.error ?? undefined })
         }
@@ -500,6 +479,14 @@ export default function App() {
       toast.success("任务已删除")
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "删除失败")
+    }
+  }
+
+  async function handleOpenFolder(id: string) {
+    try {
+      await api.openTaskFolder(id)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "无法打开下载目录")
     }
   }
 
@@ -900,6 +887,7 @@ export default function App() {
                   onRemove={handleRemove}
                   onRetry={handleRetry}
                   onSave={openSaveDialog}
+                  onOpenFolder={handleOpenFolder}
                 />
               ))}
             </div>
@@ -977,12 +965,14 @@ function TaskCard({
   onRemove,
   onRetry,
   onSave,
+  onOpenFolder,
 }: {
   task: TaskSnapshot
   onCancel: (id: string) => void
   onRemove: (id: string) => void
   onRetry: (id: string) => void
   onSave: (task: TaskSnapshot, kind: "file" | "partial") => void
+  onOpenFolder: (id: string) => void
 }) {
   const meta = STATUS_META[task.status]
   const active =
@@ -1117,23 +1107,34 @@ function TaskCard({
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            className="text-muted-foreground"
-            onClick={() => {
-              logsTouched.current = true
-              setShowLogs((value) => !value)
-            }}
-          >
-            <Terminal className="size-4" />
-            日志{logCount > 0 ? ` (${logCount})` : ""}
-            {showLogs ? (
-              <ChevronUp className="size-3.5" />
-            ) : (
-              <ChevronDown className="size-3.5" />
-            )}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-muted-foreground"
+              onClick={() => onOpenFolder(task.id)}
+            >
+              <FolderOpen className="size-4" />
+              打开目录
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-muted-foreground"
+              onClick={() => {
+                logsTouched.current = true
+                setShowLogs((value) => !value)
+              }}
+            >
+              <Terminal className="size-4" />
+              日志{logCount > 0 ? ` (${logCount})` : ""}
+              {showLogs ? (
+                <ChevronUp className="size-3.5" />
+              ) : (
+                <ChevronDown className="size-3.5" />
+              )}
+            </Button>
+          </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
             {canPlayPartial && (
               <>
