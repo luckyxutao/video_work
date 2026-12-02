@@ -14,7 +14,8 @@
       "Bash(./backend/.venv/Scripts/python.exe -m py_compile backend/main.py backend/downloader.py)",
       "Read(//tmp/**)",
       "Bash(netstat -ano)",
-      "Bash(./backend/.venv/Scripts/python.exe -m py_compile backend/main.py backend/downloader.py backend/history.py)"
+      "Bash(./backend/.venv/Scripts/python.exe -m py_compile backend/main.py backend/downloader.py backend/history.py)",
+      "Bash(python -m py_compile main.py)"
     ]
   }
 }

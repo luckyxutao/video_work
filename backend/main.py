@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import os
 import re
@@ -477,9 +478,92 @@ async def task_events(task_id: str) -> StreamingResponse:
     )
 
 
+def _raise_explorer_window(path: Path) -> None:
+    """Best-effort: bring the Explorer window showing *path* to the front.
+
+    uvicorn runs as a background process, so Windows' foreground lock keeps
+    the window launched by os.startfile() behind the browser. Attaching to the
+    foreground thread lets SetForegroundWindow() bypass the lock.
+    """
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user32.FindWindowW.restype = wintypes.HWND
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = [
+            wintypes.HWND,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.AttachThreadInput.argtypes = [
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.BOOL,
+        ]
+        user32.AttachThreadInput.restype = wintypes.BOOL
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+        # Explorer titles the window with the folder name, or with the full
+        # path when "Display the full path in the title bar" is enabled.
+        titles = [path.name or str(path)]
+        try:
+            titles.append(str(path.resolve()))
+        except OSError:
+            pass
+        deadline = time.time() + 1.5
+        hwnd = None
+        while time.time() < deadline:
+            for title in titles:
+                hwnd = user32.FindWindowW("CabinetWClass", title)
+                if hwnd:
+                    break
+            if hwnd:
+                break
+            time.sleep(0.05)
+        if not hwnd:
+            return
+        foreground = user32.GetForegroundWindow()
+        foreground_thread = (
+            user32.GetWindowThreadProcessId(foreground, None) if foreground else 0
+        )
+        current_thread = kernel32.GetCurrentThreadId()
+        attached = False
+        if foreground_thread and foreground_thread != current_thread:
+            attached = bool(
+                user32.AttachThreadInput(current_thread, foreground_thread, True)
+            )
+        try:
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+        finally:
+            if attached:
+                user32.AttachThreadInput(
+                    current_thread, foreground_thread, False
+                )
+    except (AttributeError, OSError):
+        pass
+
+
 def _open_directory(path: Path) -> None:
     if os.name == "nt":
+        # A synthetic Alt tap counts as user input and nudges Windows to let
+        # the launched Explorer window take the foreground; then explicitly
+        # raise it once the window exists.
+        try:
+            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            user32.keybd_event(0x12, 0, 0, 0)  # VK_MENU (Alt) down
+            user32.keybd_event(0x12, 0, 0x0002, 0)  # VK_MENU up
+        except (AttributeError, OSError):
+            pass
         os.startfile(str(path))  # type: ignore[attr-defined]
+        _raise_explorer_window(path)
     elif sys.platform == "darwin":
         subprocess.Popen(
             ["open", str(path)],
