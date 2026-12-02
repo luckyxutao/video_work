@@ -18,8 +18,9 @@ React + FastAPI + yt-dlp 的网页版视频下载工具。
 - 浏览器 Cookie（Chrome / Edge / Firefox / Brave）+ 自定义 Referer / User-Agent
 - 网络设置：默认直连（忽略代理地址、系统代理和 `HTTP(S)_PROXY` 环境变量）；关闭直连后可填写 HTTP / SOCKS5 代理，未填写则跟随系统代理
 - HLS 下载器选择（自动 / 原生多分片 / ffmpeg）与分片并发数（1–32）
-- 任务队列、实时进度 / 速度 / ETA、取消任务、保存文件（可自定义文件名）
+- 任务队列（默认同时下载 4 个，可用环境变量调整）、实时进度 / 速度 / ETA、取消任务、保存文件（可自定义文件名）
 - 自定义文件夹：开始下载时输入名称，文件保存到下载目录下同名子文件夹
+- 保存名称自动转简体：文件内名、文件夹名和浏览器另存名里的繁体标题会转为简体中文，英文和其他语言不受影响
 - 下载完成提示音（短促“滴”声），提示里可直接打开下载目录（调用系统文件管理器）
 - 下载记录：完成后持久保存链接和保存路径，删除任务或文件后记录仍保留；再次下载同一地址会先提示（m3u8 / m3u / mpd 地址忽略时效 token 比对），记录可单独删除
 - 断点续传：暂停后保留临时文件，重新添加相同链接和格式会自动续传
@@ -86,6 +87,21 @@ cd ../backend && .venv/Scripts/python.exe -m uvicorn main:app --port 8000
 
 打开 http://127.0.0.1:8000 —— FastAPI 会自动托管 `frontend/dist`。
 
+## 一键启动（Windows）
+
+双击根目录的 `start-backend.bat`，或在终端里运行：
+
+```bash
+./start-backend.bat        # 同时启动后端 :8000 和前端 :5173（各一个窗口）
+./start-backend.bat --open # 启动后自动打开浏览器
+```
+
+- 脚本会先结束本项目已有的前后端进程再重启，正在下载的任务会自动续传；只匹配本项目路径下的进程，不影响其他程序。
+- 首次运行会自动创建 `backend/.venv` 并安装后端依赖；`frontend/node_modules` 不存在时自动执行 `npm install`。
+- 后端默认端口 `8000`，可用 `PORT` 修改，例如 Git Bash：`PORT=8001 ./start-backend.bat`；前端固定 `5173`，Vite 代理会自动跟随 `PORT`。
+- 同时下载任务数默认 4，可用 `VIDEO_WORK_MAX_CONCURRENCY` 覆盖（范围 1–16）。
+- 前端地址是 http://localhost:5173，关闭两个新窗口即停止对应服务。
+
 ## ffmpeg
 
 合并高清视频（视频流 + 音频流）和导出 MP3 都需要 ffmpeg。
@@ -104,6 +120,7 @@ cd ../backend && .venv/Scripts/python.exe -m uvicorn main:app --port 8000
 | 变量 | 说明 | 默认 |
 | --- | --- | --- |
 | `VIDEO_WORK_DOWNLOAD_DIR` | 默认下载目录（全局目录留空时使用） | `backend/downloads` |
+| `VIDEO_WORK_MAX_CONCURRENCY` | 同时下载的任务数（1–16） | `4` |
 | `FFMPEG_LOCATION` | ffmpeg 路径或目录 | 从 PATH 查找 |
 
 ## 接口
@@ -168,7 +185,7 @@ POST   /api/history/{id}/open-folder  打开记录对应的下载目录
 
 ## 说明
 
-- 任务卡片里的「日志」面板实时显示 yt-dlp 输出，最多保留最近 400 行，可一键复制。
+- 任务卡片里的「日志」面板实时显示 yt-dlp 输出，最多保留最近 400 行，可一键复制；重复的调试行（如 Windows 文件锁提示）会自动去重，避免刷屏。
 - 原生下载时每 2 秒输出一条进度日志，格式类似
   `[download] 42.3% (352.5MiB/800.0MiB) · 8.2MiB/s · 已用 00:42 · ETA 42s · 分片 12/35`。
 - yt-dlp 的 ffmpeg 下载器不提供进度回调，后端改为监视临时文件大小，每秒输出

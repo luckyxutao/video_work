@@ -35,6 +35,7 @@ from downloader import (
     partial_file,
 )
 from history import history_store
+from simplify import to_simplified
 
 app = FastAPI(title="Video Work API")
 
@@ -273,6 +274,7 @@ def _safe_filename(requested: str | None, fallback: str) -> str:
 
     name = requested.strip().replace("\\", "/").rsplit("/", 1)[-1]
     name = _INVALID_FILENAME_CHARS.sub("_", name).strip(" .")
+    name = to_simplified(name)
     if not name:
         return fallback_name
 
@@ -317,6 +319,7 @@ def _clean_output_name(value: str | None) -> str | None:
         return None
     name = value.strip().replace("\\", "/").rsplit("/", 1)[-1]
     name = _INVALID_FILENAME_CHARS.sub("_", name).strip(" .")
+    name = to_simplified(name)
     # The real extension comes from yt-dlp's %(ext)s, so don't double it up.
     if Path(name).stem and Path(name).suffix.lower() in (VIDEO_EXTS | AUDIO_EXTS):
         name = Path(name).stem.strip(" .")
@@ -336,6 +339,7 @@ def health() -> dict[str, Any]:
         "ffmpeg_path": ffmpeg,
         "ffmpeg_fd": FFmpegFD.available(),
         "download_dir": str(DOWNLOAD_DIR),
+        "max_concurrency": manager.max_workers,
         "python": sys.version.split()[0],
     }
 

@@ -78,5 +78,6 @@ export interface Health {
   ffmpeg: boolean
   ffmpeg_path: string | null
   download_dir: string
+  max_concurrency: number
   python: string
 }

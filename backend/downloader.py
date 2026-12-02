@@ -24,6 +24,7 @@ from yt_dlp.downloader import external as _ytdlp_external
 from yt_dlp.networking import Request
 
 from history import history_store
+from simplify import to_simplified
 
 try:
     import Cryptodome  # noqa: F401
@@ -38,6 +39,21 @@ DOWNLOAD_DIR = Path(
 ).expanduser().resolve()
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 TASKS_STORE = BASE_DIR / "tasks.json"
+
+DEFAULT_MAX_CONCURRENCY = 4
+MAX_CONCURRENCY_LIMIT = 16
+
+
+def _max_concurrency_from_env() -> int:
+    """Concurrent download tasks from VIDEO_WORK_MAX_CONCURRENCY (1-16)."""
+    raw = os.environ.get("VIDEO_WORK_MAX_CONCURRENCY", "").strip()
+    if not raw:
+        return DEFAULT_MAX_CONCURRENCY
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_CONCURRENCY
+    return max(1, min(value, MAX_CONCURRENCY_LIMIT))
 
 def _find_ffmpeg() -> str | None:
     """FFMPEG_LOCATION env var > bundled vendor/ffmpeg > system PATH."""
@@ -533,9 +549,19 @@ class TaskLogger:
 
     def __init__(self, task: Task) -> None:
         self.task = task
+        self._recent_debug: deque[str] = deque(maxlen=32)
 
     def debug(self, message: Any) -> None:
-        self.task.add_log(message)
+        text = str(message).strip()
+        if not text:
+            return
+        # yt-dlp emits some debug lines once per fragment (e.g. Windows
+        # file-locking warnings); drop repeats so they don't flood the
+        # bounded log buffer.
+        if text in self._recent_debug:
+            return
+        self._recent_debug.append(text)
+        self.task.add_log(text)
 
     def info(self, message: Any) -> None:
         self.task.add_log(message)
@@ -914,7 +940,10 @@ def _download_key(task: Task) -> str:
 
 
 class TaskManager:
-    def __init__(self, max_workers: int = 2) -> None:
+    def __init__(self, max_workers: int | None = None) -> None:
+        if max_workers is None:
+            max_workers = _max_concurrency_from_env()
+        self.max_workers = max_workers
         self._tasks: dict[str, Task] = {}
         self._active_keys: dict[str, str] = {}
         self._lock = threading.Lock()
@@ -1212,6 +1241,11 @@ class TaskManager:
         def capture_info(
             info: dict[str, Any], *, incomplete: bool = False
         ) -> None:
+            # The output name comes from %(title)s; this hook runs before
+            # yt-dlp prepares the filename, so convert in place.
+            title = info.get("title")
+            if isinstance(title, str) and title:
+                info["title"] = to_simplified(title)
             if not task.title and info.get("title"):
                 task.title = info["title"]
             try:
