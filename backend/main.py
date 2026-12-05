@@ -12,13 +12,13 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import yt_dlp
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from yt_dlp.downloader.external import FFmpegFD
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -36,6 +36,16 @@ from downloader import (
 )
 from history import history_store
 from simplify import to_simplified
+from subtitles import (
+    DEFAULT_MODEL,
+    SUBTITLE_EXTS,
+    TERMINAL_STATUSES as SUBTITLE_TERMINAL_STATUSES,
+    TARGET_LANGUAGES,
+    OllamaError,
+    SubtitleError,
+    list_models,
+    subtitle_jobs,
+)
 
 app = FastAPI(title="Video Work API")
 
@@ -677,6 +687,128 @@ def task_partial(task_id: str, filename: str | None = None) -> FileResponse:
         path,
         filename=_safe_filename(filename, path.name),
         media_type="application/octet-stream",
+    )
+
+
+MAX_SUBTITLE_BYTES = 5 * 1024 * 1024
+
+
+def _attachment_header(filename: str) -> str:
+    fallback = re.sub(r'[^\x20-\x7e]', "_", filename).replace('"', "_")
+    return (
+        f'attachment; filename="{fallback}"; '
+        f"filename*=UTF-8''{quote(filename)}"
+    )
+
+
+def _upload_filename(raw: str | None) -> str:
+    name = (raw or "subtitle.srt").replace("\\", "/").rsplit("/", 1)[-1]
+    return name.strip() or "subtitle.srt"
+
+
+@app.get("/api/subtitles/models")
+def subtitle_models() -> dict[str, Any]:
+    try:
+        models = list_models()
+    except OllamaError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return {"models": models, "default": DEFAULT_MODEL}
+
+
+@app.post("/api/subtitles/jobs", status_code=201)
+async def create_subtitle_job(
+    file: UploadFile = File(...),
+    model: str = Form(DEFAULT_MODEL),
+    target_language: str = Form("zh-CN"),
+    bilingual: bool = Form(False),
+) -> dict[str, Any]:
+    filename = _upload_filename(file.filename)
+    if Path(filename).suffix.lower() not in SUBTITLE_EXTS:
+        raise HTTPException(
+            status_code=400, detail="仅支持 SRT、VTT、ASS、SSA 字幕文件"
+        )
+    model = model.strip()
+    if not model:
+        raise HTTPException(status_code=400, detail="请填写 Ollama 模型名称")
+    if target_language not in TARGET_LANGUAGES:
+        raise HTTPException(status_code=400, detail="不支持的目标语言")
+
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="字幕文件是空的")
+    if len(data) > MAX_SUBTITLE_BYTES:
+        raise HTTPException(status_code=413, detail="字幕文件过大（上限 5 MB）")
+
+    try:
+        job = subtitle_jobs.create(
+            data=data,
+            filename=filename,
+            model=model,
+            target_language=target_language,
+            bilingual=bilingual,
+        )
+    except SubtitleError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return job.snapshot()
+
+
+@app.get("/api/subtitles/jobs/{job_id}")
+def get_subtitle_job(job_id: str) -> dict[str, Any]:
+    job = subtitle_jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="翻译任务不存在")
+    return job.snapshot()
+
+
+@app.get("/api/subtitles/jobs/{job_id}/events")
+async def subtitle_job_events(job_id: str) -> StreamingResponse:
+    job = subtitle_jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="翻译任务不存在")
+
+    async def event_stream():
+        last: dict[str, Any] | None = None
+        while True:
+            snap = job.snapshot()
+            if snap != last:
+                yield f"data: {json.dumps(snap, ensure_ascii=False)}\n\n"
+                last = snap
+            if snap["status"] in SUBTITLE_TERMINAL_STATUSES:
+                break
+            await asyncio.sleep(0.25)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.delete("/api/subtitles/jobs/{job_id}")
+def cancel_subtitle_job(job_id: str, purge: bool = False) -> dict[str, bool]:
+    if purge:
+        if not subtitle_jobs.remove(job_id):
+            raise HTTPException(status_code=404, detail="翻译任务不存在")
+        return {"ok": True}
+    if not subtitle_jobs.cancel(job_id):
+        raise HTTPException(status_code=404, detail="翻译任务不存在或已结束")
+    return {"ok": True}
+
+
+@app.get("/api/subtitles/jobs/{job_id}/file")
+def download_subtitle_job(job_id: str) -> Response:
+    job = subtitle_jobs.get(job_id)
+    if job is None or job.result is None or job.status != "finished":
+        raise HTTPException(status_code=404, detail="翻译结果不存在或尚未完成")
+    filename = job.result_filename or "subtitle.srt"
+    return Response(
+        content=job.result,
+        media_type="application/x-subrip; charset=utf-8",
+        headers={"Content-Disposition": _attachment_header(filename)},
     )
 
 

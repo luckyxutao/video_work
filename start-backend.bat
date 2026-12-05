@@ -30,7 +30,7 @@ if not exist "%VENV_PY%" (
     if errorlevel 1 goto :failed
 )
 
-"%VENV_PY%" -c "import fastapi, uvicorn, yt_dlp, zhconv" >nul 2>nul
+"%VENV_PY%" -c "import fastapi, uvicorn, yt_dlp, zhconv, httpx, multipart" >nul 2>nul
 if errorlevel 1 (
     echo [setup] Installing missing backend dependencies ...
     "%VENV_PY%" -m pip install -r requirements.txt --disable-pip-version-check

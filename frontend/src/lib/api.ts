@@ -1,4 +1,10 @@
-import type { Health, HistoryRecord, TaskSnapshot, VideoInfo } from "@/types"
+import type {
+  Health,
+  HistoryRecord,
+  SubtitleJobSnapshot,
+  TaskSnapshot,
+  VideoInfo,
+} from "@/types"
 
 export interface RequestOptions {
   cookies_from_browser?: string
@@ -6,6 +12,18 @@ export interface RequestOptions {
   user_agent?: string
   proxy?: string
   direct_connection?: boolean
+}
+
+export interface SubtitleModelsResponse {
+  models: string[]
+  default: string
+}
+
+export interface CreateSubtitleJobPayload {
+  file: File
+  model: string
+  target_language: string
+  bilingual: boolean
 }
 
 export interface CreateTaskPayload extends RequestOptions {
@@ -84,6 +102,28 @@ export const api = {
     withFilename(`/api/tasks/${id}/file`, filename),
   partialUrl: (id: string, filename?: string) =>
     withFilename(`/api/tasks/${id}/partial`, filename),
+  subtitleModels: () =>
+    request<SubtitleModelsResponse>("/api/subtitles/models"),
+  createSubtitleJob: (payload: CreateSubtitleJobPayload) => {
+    const form = new FormData()
+    form.append("file", payload.file)
+    form.append("model", payload.model)
+    form.append("target_language", payload.target_language)
+    form.append("bilingual", payload.bilingual ? "true" : "false")
+    return request<SubtitleJobSnapshot>("/api/subtitles/jobs", {
+      method: "POST",
+      body: form,
+    })
+  },
+  getSubtitleJob: (id: string) =>
+    request<SubtitleJobSnapshot>(`/api/subtitles/jobs/${id}`),
+  cancelSubtitleJob: (id: string) =>
+    request<{ ok: boolean }>(`/api/subtitles/jobs/${id}`, { method: "DELETE" }),
+  removeSubtitleJob: (id: string) =>
+    request<{ ok: boolean }>(`/api/subtitles/jobs/${id}?purge=true`, {
+      method: "DELETE",
+    }),
+  subtitleFileUrl: (id: string) => `/api/subtitles/jobs/${id}/file`,
 }
 
 function withFilename(path: string, filename?: string): string {

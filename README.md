@@ -1,6 +1,6 @@
 # Video Work
 
-React + FastAPI + yt-dlp 的网页版视频下载工具。
+React + FastAPI + yt-dlp 的网页版视频下载与字幕翻译工具。
 
 ```
 浏览器 ──/api（REST + SSE）──> FastAPI ──> yt-dlp（Python 库）──> downloads/
@@ -27,6 +27,7 @@ React + FastAPI + yt-dlp 的网页版视频下载工具。
 - 暂停后可播放已下载部分（后端用 ffmpeg 将临时文件 remux 成可播放 MP4），也可下载原始部分文件
 - 实时 yt-dlp 日志面板（下载时自动展开，可复制）
 - 自动识别便携版 ffmpeg
+- 字幕翻译：上传 SRT / VTT / ASS / SSA 字幕文件，调用本机 Ollama（默认 `hy-mt3:1.8b`）批量翻译，实时进度，可输出单语或双语 SRT（直接用于 PotPlayer）
 
 ## 目录
 
@@ -35,6 +36,7 @@ backend/     FastAPI + yt-dlp 封装
   main.py        接口路由、SSE 进度
   downloader.py  解析、任务队列、下载
   history.py     下载记录持久化（history.json）
+  subtitles.py   字幕解析与 Ollama 翻译任务
 frontend/    Vite + React + TS + Tailwind + shadcn/ui
 ```
 
@@ -115,6 +117,21 @@ cd ../backend && .venv/Scripts/python.exe -m uvicorn main:app --port 8000
 
 换版本时直接替换 `backend/vendor/ffmpeg/bin/` 下的可执行文件即可。
 
+## 字幕翻译
+
+需要本机运行 Ollama（默认 `http://127.0.0.1:11434`）并已拉取翻译模型：
+
+```bash
+ollama pull hy-mt3:1.8b   # 默认模型；追求质量可换 hy-mt3:7b
+```
+
+在页面顶部切到「字幕翻译」，拖入或选择字幕文件即可：
+
+- 支持 SRT / VTT / ASS / SSA；ASS / SSA 会先用内置 ffmpeg 转成 SRT（丢失样式，只保留文本和时间轴）。
+- 按每批 12 条调用 Ollama `/api/chat`，逐条校验返回序号；模型漏行时自动逐条补翻，仍失败的条目保留原文。
+- 输出统一为 UTF-8 SRT，可直接加载到 PotPlayer；可开启双语模式（每条先原文后译文）。
+- 翻译任务在后台线程运行，切换页面不影响；进度通过 SSE 推送，可中途取消。
+
 ## 环境变量
 
 | 变量 | 说明 | 默认 |
@@ -122,6 +139,8 @@ cd ../backend && .venv/Scripts/python.exe -m uvicorn main:app --port 8000
 | `VIDEO_WORK_DOWNLOAD_DIR` | 默认下载目录（全局目录留空时使用） | `backend/downloads` |
 | `VIDEO_WORK_MAX_CONCURRENCY` | 同时下载的任务数（1–16） | `4` |
 | `FFMPEG_LOCATION` | ffmpeg 路径或目录 | 从 PATH 查找 |
+| `VIDEO_WORK_OLLAMA_URL` | Ollama 服务地址 | `http://127.0.0.1:11434` |
+| `VIDEO_WORK_TRANSLATE_MODEL` | 字幕翻译默认模型 | `hy-mt3:1.8b` |
 
 ## 接口
 
@@ -141,6 +160,12 @@ DELETE /api/tasks/{id}?purge=true&delete_files=true  删除任务及临时文件
 GET    /api/history              下载记录（?url= 查询该地址是否下载过）
 DELETE /api/history/{id}         删除下载记录（不删除文件）
 POST   /api/history/{id}/open-folder  打开记录对应的下载目录
+GET    /api/subtitles/models     本机已安装的 Ollama 模型
+POST   /api/subtitles/jobs       上传字幕文件并创建翻译任务
+GET    /api/subtitles/jobs/{id}  翻译任务状态
+GET    /api/subtitles/jobs/{id}/events  SSE 翻译进度
+GET    /api/subtitles/jobs/{id}/file    下载翻译后的 SRT
+DELETE /api/subtitles/jobs/{id}  取消翻译（?purge=true 删除任务）
 ```
 
 ## 断点续传

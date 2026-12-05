@@ -16,6 +16,7 @@ import {
   Film,
   FolderOpen,
   History,
+  Languages,
   Link2,
   Loader2,
   Pause,
@@ -43,6 +44,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { SubtitleTranslatorPage } from "@/components/subtitle-translator"
 import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import { Switch } from "@/components/ui/switch"
@@ -147,6 +149,7 @@ function logLineClass(line: string): string {
 }
 
 export default function App() {
+  const [page, setPage] = useState<"download" | "subtitle">("download")
   const [health, setHealth] = useState<Health | null>(null)
   const [url, setUrl] = useState(() => {
     try {
@@ -548,9 +551,44 @@ export default function App() {
             )}
           </div>
         </div>
+        <div className="mx-auto max-w-3xl px-4">
+          <nav className="flex gap-1">
+            <button
+              type="button"
+              onClick={() => setPage("download")}
+              className={cn(
+                "flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors",
+                page === "download"
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Download className="size-4" />
+              视频下载
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage("subtitle")}
+              className={cn(
+                "flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors",
+                page === "subtitle"
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Languages className="size-4" />
+              字幕翻译
+            </button>
+          </nav>
+        </div>
       </header>
 
-      <main className="mx-auto max-w-3xl space-y-6 px-4 py-6">
+      <main
+        className={cn(
+          "mx-auto max-w-3xl space-y-6 px-4 py-6",
+          page !== "download" && "hidden",
+        )}
+      >
         {health && !health.ffmpeg && (
           <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
             <AlertTriangle className="mt-0.5 size-4 shrink-0" />
@@ -936,6 +974,15 @@ export default function App() {
               </div>
             ))}
         </section>
+      </main>
+
+      <main
+        className={cn(
+          "mx-auto max-w-3xl space-y-6 px-4 py-6",
+          page !== "subtitle" && "hidden",
+        )}
+      >
+        <SubtitleTranslatorPage />
       </main>
 
       <DownloadNameDialog

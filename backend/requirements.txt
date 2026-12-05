@@ -2,3 +2,5 @@ fastapi>=0.115
 uvicorn[standard]>=0.32
 yt-dlp>=2025.1.15
 zhconv>=1.4.3
+httpx>=0.27
+python-multipart>=0.0.9

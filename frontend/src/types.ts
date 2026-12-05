@@ -81,3 +81,27 @@ export interface Health {
   max_concurrency: number
   python: string
 }
+
+export type SubtitleJobStatus =
+  | "queued"
+  | "translating"
+  | "finished"
+  | "error"
+  | "cancelled"
+
+export interface SubtitleJobSnapshot {
+  id: string
+  filename: string
+  status: SubtitleJobStatus
+  model: string
+  target_language: string
+  bilingual: boolean
+  total: number
+  translated: number
+  percent: number
+  error: string | null
+  warning: string | null
+  result_filename: string | null
+  created_at: number
+  finished_at: number | null
+}
