@@ -11,3 +11,9 @@ backend/history.json
 backend/history.json.tmp
 .DS_Store
 *.local
+
+# Claude Code 本地权限/路径配置
+.claude/settings.local.json
+
+# TypeScript 增量构建缓存
+*.tsbuildinfo
