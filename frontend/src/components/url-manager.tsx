@@ -308,10 +308,32 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
     () => filtered.filter((bookmark) => bookmark.pinned),
     [filtered],
   )
-  const otherItems = useMemo(
-    () => filtered.filter((bookmark) => !bookmark.pinned),
-    [filtered],
-  )
+  const categoryGroups = useMemo(() => {
+    const otherItems = filtered.filter((bookmark) => !bookmark.pinned)
+    if (otherItems.length === 0) return []
+    const knownIds = new Set(data.categories.map((category) => category.id))
+    const groups: { key: string; label: string; items: Bookmark[] }[] = []
+    for (const category of data.categories) {
+      const items = otherItems.filter(
+        (bookmark) => bookmark.category_id === category.id,
+      )
+      if (items.length > 0) {
+        groups.push({
+          key: `cat-${category.id}`,
+          label: category.name,
+          items,
+        })
+      }
+    }
+    const uncategorized = otherItems.filter(
+      (bookmark) =>
+        bookmark.category_id === null || !knownIds.has(bookmark.category_id),
+    )
+    if (uncategorized.length > 0) {
+      groups.push({ key: "uncategorized", label: "未分类", items: uncategorized })
+    }
+    return groups
+  }, [filtered, data.categories])
 
   const categoryCounts = useMemo(() => {
     const counts = new Map<number, number>()
@@ -328,14 +350,6 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
     }
     return { counts, uncategorized }
   }, [data.bookmarks])
-
-  const activeFilterLabel =
-    typeof filter === "number"
-      ? (data.categories.find((category) => category.id === filter)?.name ??
-        "分类")
-      : filter === "uncategorized"
-        ? "未分类"
-        : "全部网址"
 
   function openCreate() {
     clearHover()
@@ -607,6 +621,9 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
               <h3 className="flex items-center gap-1.5 text-sm font-semibold">
                 <Pin className="size-3.5 fill-current text-amber-500" />
                 置顶
+                <span className="text-xs font-normal text-muted-foreground">
+                  {pinnedItems.length}
+                </span>
               </h3>
               <div className="grid gap-3 sm:grid-cols-2">
                 {pinnedItems.map((bookmark) => (
@@ -625,15 +642,16 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
             </section>
           )}
 
-          {otherItems.length > 0 && (
-            <section className="space-y-2">
-              <h3 className="text-sm font-semibold">
-                {pinnedItems.length > 0
-                  ? "其他网址"
-                  : `${activeFilterLabel}${query ? ` · 搜索“${search.trim()}”` : ""}`}
+          {categoryGroups.map((group) => (
+            <section key={group.key} className="space-y-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                {group.label}
+                <span className="text-xs font-normal text-muted-foreground">
+                  {group.items.length}
+                </span>
               </h3>
               <div className="grid gap-3 sm:grid-cols-2">
-                {otherItems.map((bookmark) => (
+                {group.items.map((bookmark) => (
                   <BookmarkCard
                     key={bookmark.id}
                     bookmark={bookmark}
@@ -647,7 +665,7 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
                 ))}
               </div>
             </section>
-          )}
+          ))}
         </div>
       )}
 
