@@ -16,8 +16,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from paths import migrate_legacy_file
+
 BASE_DIR = Path(__file__).resolve().parent
-HISTORY_STORE = BASE_DIR / "history.json"
+HISTORY_STORE = migrate_legacy_file("history.json")
 MAX_RECORDS = 1000
 MEDIA_SUFFIXES = (".m3u8", ".m3u", ".mpd")
 

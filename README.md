@@ -28,16 +28,25 @@ React + FastAPI + yt-dlp 的网页版视频下载与字幕翻译工具。
 - 实时 yt-dlp 日志面板（下载时自动展开，可复制）
 - 自动识别便携版 ffmpeg
 - 字幕翻译：上传 SRT / VTT / ASS / SSA 字幕文件，调用本机 Ollama（默认 `hy-mt3:1.8b`）批量翻译，实时进度，可输出单语或双语 SRT（直接用于 PotPlayer）
+- 网址管理：单页卡片流收录常用网址，支持一级分类（默认 5 个，可增删改）、置顶、多行备注、实时搜索（标题 / 网址 / 备注 / 分类）、新标签页打开、复制链接、重复链接提醒、自动抓取网页标题与 Favicon（本地缓存）、编辑时上传 / 粘贴截图作为悬停预览图，以及 JSON 导出 / 导入（合并或覆盖）
 
 ## 目录
 
 ```
+data/        运行时数据（已在 .gitignore 中忽略）
+  bookmarks.db  网址管理 SQLite（分类 + 网址）
+  previews/     网址悬停预览图
+  favicons/     Favicon 本地缓存
+  tasks.json / history.json  下载任务与下载记录
 backend/     FastAPI + yt-dlp 封装
   main.py        接口路由、SSE 进度
   downloader.py  解析、任务队列、下载
   history.py     下载记录持久化（history.json）
   subtitles.py   字幕解析与 Ollama 翻译任务
+  paths.py       data 目录解析与旧数据迁移
+  bookmarks.py   网址管理 SQLite 存储、抓标题 / 图标、导入导出接口
 frontend/    Vite + React + TS + Tailwind + shadcn/ui
+  src/components/url-manager.tsx  网址管理页面
 ```
 
 ## 1. 安装后端
@@ -137,6 +146,7 @@ ollama pull hy-mt3:1.8b   # 默认模型；追求质量可换 hy-mt3:7b
 | 变量 | 说明 | 默认 |
 | --- | --- | --- |
 | `VIDEO_WORK_DOWNLOAD_DIR` | 默认下载目录（全局目录留空时使用） | `backend/downloads` |
+| `VIDEO_WORK_DATA_DIR` | 运行时数据目录（tasks / history / bookmarks / 预览图 / 图标） | 项目根目录 `data/` |
 | `VIDEO_WORK_MAX_CONCURRENCY` | 同时下载的任务数（1–16） | `4` |
 | `FFMPEG_LOCATION` | ffmpeg 路径或目录 | 从 PATH 查找 |
 | `VIDEO_WORK_OLLAMA_URL` | Ollama 服务地址 | `http://127.0.0.1:11434` |
@@ -166,7 +176,31 @@ GET    /api/subtitles/jobs/{id}  翻译任务状态
 GET    /api/subtitles/jobs/{id}/events  SSE 翻译进度
 GET    /api/subtitles/jobs/{id}/file    下载翻译后的 SRT
 DELETE /api/subtitles/jobs/{id}  取消翻译（?purge=true 删除任务）
+GET    /api/bookmarks            网址管理全量数据（分类 + 网址）
+POST   /api/bookmarks            新增网址（重复 URL 返回 409 并提示所在分类）
+PUT    /api/bookmarks/{id}       编辑网址（标题 / URL / 备注 / 分类 / 置顶）
+DELETE /api/bookmarks/{id}       删除网址及预览图
+GET    /api/bookmarks/export     导出 JSON 备份
+POST   /api/bookmarks/import     导入 JSON 备份（mode=merge 或 replace）
+POST   /api/bookmarks/fetch-title  抓取网页 <title> 与图标地址
+GET    /api/bookmarks/favicon    获取 Favicon（本地缓存，失败回退）
+PUT    /api/bookmarks/{id}/preview   上传 / 替换悬停预览图
+GET    /api/bookmarks/{id}/preview   读取悬停预览图
+DELETE /api/bookmarks/{id}/preview   删除悬停预览图
+GET/POST /api/bookmarks/categories       分类列表 / 新增
+PUT/DELETE /api/bookmarks/categories/{id}  分类重命名 / 删除（网址变为未分类）
 ```
+
+## 网址管理
+
+在页面顶部切到「网址管理」：
+
+- 顶部搜索框自动聚焦，输入即过滤标题、URL、备注和分类；分类以横向标签筛选，置顶网址固定在最上方。
+- 点击卡片标题在新标签页打开；卡片右侧按钮可置顶、复制链接、编辑、删除。
+- 录入时粘贴 / 失焦 URL 会在标题为空时自动抓取网页标题，也可点「抓取标题」；URL 与已有记录重复时会在表单内和提交时提示所在分类。
+- 编辑弹窗内可上传、拖拽或直接 Ctrl+V 粘贴截图作为预览图（非 GIF 会压缩到宽度 640px 以内），鼠标悬停卡片时显示预览图。
+- 「导出 JSON」下载含分类与网址的备份文件；「导入」可选择合并（跳过已存在 URL）或覆盖全部。
+- 数据保存在 `data/bookmarks.db`，预览图在 `data/previews/`，Favicon 缓存在 `data/favicons/`。旧版本位于 `backend/` 下的 `tasks.json`、`history.json` 会在首次启动时自动复制到 `data/`。
 
 ## 断点续传
 
@@ -175,7 +209,7 @@ DELETE /api/subtitles/jobs/{id}  取消翻译（?purge=true 删除任务）
 - 重新添加**相同链接和相同格式**的任务会自动尝试续传；HTTP 通过 Range，原生 HLS 通过 `.ytdl` 与分片状态文件。
 - 同一链接 + 格式同一时间只允许一个任务，重复提交会返回 409。
 - 「暂停」会立即终止 yt-dlp / ffmpeg 子进程；任务卡片上的「删除」会移除记录并清除临时文件（有未完成文件时会先确认）。
-- 任务记录保存在 `backend/tasks.json`：页面刷新、后端重启后任务列表自动恢复，任务卡片上显示原始下载链接。
+- 任务记录保存在 `data/tasks.json`：页面刷新、后端重启后任务列表自动恢复，任务卡片上显示原始下载链接。
 - 后端启动时，状态为「排队中 / 下载中 / 处理中」的任务会**自动继续下载**；手动暂停或失败的任务保持暂停，点「继续下载」即可。
 - 顶部输入框只用于添加新任务，已添加的任务不依赖输入框内容。
 - ffmpeg 下载器（直播、强制 ffmpeg）不支持续传，重试会从头开始。
@@ -220,6 +254,6 @@ DELETE /api/subtitles/jobs/{id}  取消翻译（?purge=true 删除任务）
 - 部分站点播放时会发出很多 `.ts`、`.m4s` 分片请求；请粘贴页面链接，或 Network 面板里完整的 `.m3u8` / `.mpd` 清单链接（含 `sk`、`se` 等参数），单个分片无法还原完整视频。
 - 带 `se`、`expires` 等签名的清单链接会过期；解析失败时请重新从页面复制最新链接。
 - 解析或下载出现 410 / 403 时，通常是签名链接失效、被一次性使用，或缺少页面 Referer / 浏览器 User-Agent / Cookie；请在高级选项补齐后重试。
-- 任务记录持久化在 `backend/tasks.json`（含 URL、Referer/User-Agent，已加入 `.gitignore`）。
+- 任务记录持久化在 `data/tasks.json`（含 URL、Referer/User-Agent，已加入 `.gitignore`）。
 - 使用 `--reload` 时，修改后端代码会重启服务，未完成的任务随后会自动续传；下载长任务时建议去掉 `--reload`。
 - 单个任务按视频下载，暂不支持播放列表批量下载。

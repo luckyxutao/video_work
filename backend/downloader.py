@@ -38,7 +38,9 @@ DOWNLOAD_DIR = Path(
     os.environ.get("VIDEO_WORK_DOWNLOAD_DIR", str(BASE_DIR / "downloads"))
 ).expanduser().resolve()
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-TASKS_STORE = BASE_DIR / "tasks.json"
+from paths import migrate_legacy_file
+
+TASKS_STORE = migrate_legacy_file("tasks.json")
 
 DEFAULT_MAX_CONCURRENCY = 4
 MAX_CONCURRENCY_LIMIT = 16

@@ -9,6 +9,7 @@ backend/tasks.json
 backend/tasks.json.tmp
 backend/history.json
 backend/history.json.tmp
+data/
 .DS_Store
 *.local
 

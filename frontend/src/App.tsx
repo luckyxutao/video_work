@@ -15,6 +15,7 @@ import {
   FileDown,
   Film,
   FolderOpen,
+  Globe,
   History,
   Languages,
   Link2,
@@ -45,6 +46,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { SubtitleTranslatorPage } from "@/components/subtitle-translator"
+import { UrlManagerPage } from "@/components/url-manager"
 import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import { Switch } from "@/components/ui/switch"
@@ -149,7 +151,7 @@ function logLineClass(line: string): string {
 }
 
 export default function App() {
-  const [page, setPage] = useState<"download" | "subtitle">("download")
+  const [page, setPage] = useState<"download" | "subtitle" | "links">("download")
   const [health, setHealth] = useState<Health | null>(null)
   const [url, setUrl] = useState(() => {
     try {
@@ -579,6 +581,19 @@ export default function App() {
               <Languages className="size-4" />
               字幕翻译
             </button>
+            <button
+              type="button"
+              onClick={() => setPage("links")}
+              className={cn(
+                "flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors",
+                page === "links"
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Globe className="size-4" />
+              网址管理
+            </button>
           </nav>
         </div>
       </header>
@@ -983,6 +998,15 @@ export default function App() {
         )}
       >
         <SubtitleTranslatorPage />
+      </main>
+
+      <main
+        className={cn(
+          "mx-auto max-w-3xl space-y-6 px-4 py-6",
+          page !== "links" && "hidden",
+        )}
+      >
+        <UrlManagerPage active={page === "links"} />
       </main>
 
       <DownloadNameDialog

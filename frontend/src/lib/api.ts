@@ -1,6 +1,11 @@
 import type {
+  Bookmark,
+  BookmarkCategory,
+  BookmarkListResponse,
+  FetchTitleResponse,
   Health,
   HistoryRecord,
+  ImportBookmarksResult,
   SubtitleJobSnapshot,
   TaskSnapshot,
   VideoInfo,
@@ -41,6 +46,15 @@ export interface CreateTaskPayload extends RequestOptions {
   hls_downloader?: string
   start_time?: string
   end_time?: string
+}
+
+export interface BookmarkPayload {
+  url: string
+  title: string
+  notes: string
+  category_id: number | null
+  pinned: boolean
+  icon_url: string | null
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -124,6 +138,60 @@ export const api = {
       method: "DELETE",
     }),
   subtitleFileUrl: (id: string) => `/api/subtitles/jobs/${id}/file`,
+  listBookmarks: () => request<BookmarkListResponse>("/api/bookmarks"),
+  createBookmark: (payload: BookmarkPayload) =>
+    request<Bookmark>("/api/bookmarks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  updateBookmark: (id: string, payload: BookmarkPayload) =>
+    request<Bookmark>(`/api/bookmarks/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  deleteBookmark: (id: string) =>
+    request<{ ok: boolean }>(`/api/bookmarks/${id}`, { method: "DELETE" }),
+  fetchBookmarkTitle: (url: string) =>
+    request<FetchTitleResponse>("/api/bookmarks/fetch-title", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    }),
+  uploadBookmarkPreview: (id: string, file: Blob) => {
+    const form = new FormData()
+    form.append("file", file, file instanceof File ? file.name : "preview.png")
+    return request<Bookmark>(`/api/bookmarks/${id}/preview`, {
+      method: "PUT",
+      body: form,
+    })
+  },
+  deleteBookmarkPreview: (id: string) =>
+    request<Bookmark>(`/api/bookmarks/${id}/preview`, { method: "DELETE" }),
+  exportBookmarksUrl: () => "/api/bookmarks/export",
+  importBookmarks: (data: unknown, mode: "merge" | "replace") =>
+    request<ImportBookmarksResult>("/api/bookmarks/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, data }),
+    }),
+  createBookmarkCategory: (name: string) =>
+    request<BookmarkCategory>("/api/bookmarks/categories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    }),
+  renameBookmarkCategory: (id: number, name: string) =>
+    request<BookmarkCategory>(`/api/bookmarks/categories/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    }),
+  deleteBookmarkCategory: (id: number) =>
+    request<{ ok: boolean }>(`/api/bookmarks/categories/${id}`, {
+      method: "DELETE",
+    }),
 }
 
 function withFilename(path: string, filename?: string): string {

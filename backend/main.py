@@ -34,6 +34,7 @@ from downloader import (
     parse_url,
     partial_file,
 )
+from bookmarks import router as bookmarks_router
 from history import history_store
 from simplify import to_simplified
 from subtitles import (
@@ -58,6 +59,8 @@ app.add_middleware(
 )
 
 manager = TaskManager()
+
+app.include_router(bookmarks_router)
 
 
 class ParseRequest(BaseModel):

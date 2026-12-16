@@ -105,3 +105,40 @@ export interface SubtitleJobSnapshot {
   created_at: number
   finished_at: number | null
 }
+
+export interface BookmarkCategory {
+  id: number
+  name: string
+  sort_order: number
+}
+
+export interface Bookmark {
+  id: string
+  url: string
+  title: string
+  notes: string
+  category_id: number | null
+  category_name: string | null
+  pinned: boolean
+  icon_url: string | null
+  has_preview: boolean
+  preview_url: string | null
+  created_at: number
+  updated_at: number
+}
+
+export interface BookmarkListResponse {
+  categories: BookmarkCategory[]
+  bookmarks: Bookmark[]
+}
+
+export interface FetchTitleResponse {
+  title: string
+  icon_url: string | null
+}
+
+export interface ImportBookmarksResult {
+  added: number
+  skipped: number
+  categories_created: number
+}
