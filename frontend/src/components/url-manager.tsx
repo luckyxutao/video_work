@@ -30,7 +30,6 @@ import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent } from "@/components/ui/card"
 import {
   Dialog,
   DialogContent,
@@ -62,6 +61,8 @@ type Filter = "all" | "uncategorized" | number
 const PREVIEW_MAX_WIDTH = 640
 const HOVER_DELAY_MS = 300
 const PREVIEW_POPUP_WIDTH = 288
+const TABLE_GRID =
+  "grid grid-cols-[minmax(0,1fr)_140px] items-center gap-3 md:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_140px] lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_120px_140px]"
 
 function domainOf(url: string): string {
   try {
@@ -108,14 +109,23 @@ function faviconSrc(bookmark: Bookmark): string {
     : base
 }
 
-function Favicon({ bookmark }: { bookmark: Bookmark }) {
+function Favicon({
+  bookmark,
+  compact = false,
+}: {
+  bookmark: Bookmark
+  compact?: boolean
+}) {
   const [failed, setFailed] = useState(false)
   const label = (bookmark.title || domainOf(bookmark.url) || "?").trim()
   const letter = (label[0] ?? "?").toUpperCase()
   if (failed) {
     return (
       <span
-        className="flex size-8 shrink-0 items-center justify-center rounded-md text-sm font-semibold text-white"
+        className={cn(
+          "flex shrink-0 items-center justify-center rounded-md font-semibold text-white",
+          compact ? "size-6 text-xs" : "size-8 text-sm",
+        )}
         style={{ backgroundColor: `hsl(${tileHue(domainOf(bookmark.url))} 55% 45%)` }}
         aria-hidden="true"
       >
@@ -124,12 +134,17 @@ function Favicon({ bookmark }: { bookmark: Bookmark }) {
     )
   }
   return (
-    <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-background">
+    <span
+      className={cn(
+        "flex shrink-0 items-center justify-center overflow-hidden rounded-md border bg-background",
+        compact ? "size-6" : "size-8",
+      )}
+    >
       <img
         src={faviconSrc(bookmark)}
         alt=""
         loading="lazy"
-        className="size-5 object-contain"
+        className={cn("object-contain", compact ? "size-4" : "size-5")}
         onError={() => setFailed(true)}
       />
     </span>
@@ -615,21 +630,33 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
             : "当前分类下还没有网址"}
         </div>
       ) : (
-        <div className="space-y-5">
+        <div className="overflow-hidden rounded-lg border bg-card">
+          <div
+            className={cn(
+              TABLE_GRID,
+              "border-b bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-muted-foreground",
+            )}
+          >
+            <span>网站</span>
+            <span className="hidden md:block">备注</span>
+            <span className="hidden lg:block">域名</span>
+            <span className="text-right">操作</span>
+          </div>
           {pinnedItems.length > 0 && (
-            <section className="space-y-2">
-              <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-                <Pin className="size-3.5 fill-current text-amber-500" />
+            <section>
+              <h3 className="flex items-center gap-1.5 border-b bg-muted/20 px-2.5 py-1.5 text-xs font-semibold">
+                <Pin className="size-3 fill-current text-amber-500" />
                 置顶
-                <span className="text-xs font-normal text-muted-foreground">
+                <span className="font-normal text-muted-foreground">
                   {pinnedItems.length}
                 </span>
               </h3>
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="divide-y">
                 {pinnedItems.map((bookmark) => (
-                  <BookmarkCard
+                  <BookmarkRow
                     key={bookmark.id}
                     bookmark={bookmark}
+                    showCategory
                     onHoverStart={scheduleHover}
                     onHoverEnd={clearHover}
                     onTogglePin={(item) => void handleTogglePin(item)}
@@ -643,16 +670,16 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
           )}
 
           {categoryGroups.map((group) => (
-            <section key={group.key} className="space-y-2">
-              <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+            <section key={group.key}>
+              <h3 className="flex items-center gap-1.5 border-b bg-muted/20 px-2.5 py-1.5 text-xs font-semibold">
                 {group.label}
-                <span className="text-xs font-normal text-muted-foreground">
+                <span className="font-normal text-muted-foreground">
                   {group.items.length}
                 </span>
               </h3>
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="divide-y">
                 {group.items.map((bookmark) => (
-                  <BookmarkCard
+                  <BookmarkRow
                     key={bookmark.id}
                     bookmark={bookmark}
                     onHoverStart={scheduleHover}
@@ -745,8 +772,9 @@ function FilterPill({
   )
 }
 
-function BookmarkCard({
+function BookmarkRow({
   bookmark,
+  showCategory = false,
   onHoverStart,
   onHoverEnd,
   onTogglePin,
@@ -755,6 +783,7 @@ function BookmarkCard({
   onDelete,
 }: {
   bookmark: Bookmark
+  showCategory?: boolean
   onHoverStart: (bookmark: Bookmark, element: HTMLElement) => void
   onHoverEnd: () => void
   onTogglePin: (bookmark: Bookmark) => void
@@ -764,103 +793,116 @@ function BookmarkCard({
 }) {
   const title = bookmark.title || domainOf(bookmark.url)
   return (
-    <Card
-      className="group gap-0 py-0 transition-shadow hover:shadow-md"
+    <div
+      className={cn(
+        TABLE_GRID,
+        "group px-2.5 py-1.5 transition-colors hover:bg-accent/40",
+      )}
       onMouseEnter={(event) => onHoverStart(bookmark, event.currentTarget)}
       onMouseLeave={onHoverEnd}
     >
-      <CardContent className="flex flex-1 flex-col gap-2 p-3">
-        <div className="flex items-start gap-2.5">
-          <Favicon key={bookmark.icon_url ?? bookmark.url} bookmark={bookmark} />
-          <div className="min-w-0 flex-1">
-            <a
-              href={bookmark.url}
-              target="_blank"
-              rel="noreferrer noopener"
-              title={bookmark.url}
-              className="line-clamp-2 text-sm leading-snug font-medium hover:underline"
+      <div className="flex min-w-0 items-center gap-2">
+        <Favicon
+          key={bookmark.icon_url ?? bookmark.url}
+          bookmark={bookmark}
+          compact
+        />
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <a
+            href={bookmark.url}
+            target="_blank"
+            rel="noreferrer noopener"
+            title={bookmark.url}
+            className="truncate text-sm font-medium hover:underline"
+          >
+            {title}
+          </a>
+          {showCategory && bookmark.category_name && (
+            <Badge
+              variant="secondary"
+              className="shrink-0 text-[11px] font-normal"
             >
-              {title}
-            </a>
-            <p className="truncate text-xs text-muted-foreground">
-              {domainOf(bookmark.url)}
-            </p>
-          </div>
-          {bookmark.pinned && (
-            <Pin className="mt-0.5 size-3.5 shrink-0 fill-current text-amber-500" />
+              {bookmark.category_name}
+            </Badge>
           )}
         </div>
-
-        {bookmark.notes && (
-          <p className="line-clamp-4 text-xs break-words whitespace-pre-wrap text-muted-foreground">
-            {bookmark.notes}
-          </p>
+      </div>
+      <div className="hidden min-w-0 md:block">
+        {bookmark.notes ? (
+          <span
+            className="block truncate text-xs text-muted-foreground"
+            title={bookmark.notes}
+          >
+            {bookmark.notes.replace(/\s+/g, " ")}
+          </span>
+        ) : (
+          <span className="block text-xs text-muted-foreground/40">—</span>
         )}
-
-        <div className="mt-auto flex items-center justify-between gap-2 pt-1">
-          <div className="flex min-w-0 items-center gap-1.5">
-            {bookmark.category_name && (
-              <Badge variant="secondary" className="text-[11px] font-normal">
-                {bookmark.category_name}
-              </Badge>
+      </div>
+      <div className="hidden min-w-0 lg:block">
+        <span
+          className="block truncate text-xs text-muted-foreground"
+          title={bookmark.url}
+        >
+          {domainOf(bookmark.url)}
+        </span>
+      </div>
+      <div className="flex items-center justify-end gap-0.5">
+        {bookmark.has_preview && (
+          <Camera
+            className="mr-0.5 size-3.5 shrink-0 text-muted-foreground"
+            aria-label="悬停查看预览图"
+          />
+        )}
+        <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-sm:opacity-100">
+          <Button
+            size="icon"
+            variant="ghost"
+            className={cn(
+              "size-7",
+              bookmark.pinned
+                ? "text-amber-500 hover:text-amber-600"
+                : "text-muted-foreground",
             )}
-            {bookmark.has_preview && (
-              <Camera
-                className="size-3.5 shrink-0 text-muted-foreground"
-                aria-label="悬停查看预览图"
-              />
-            )}
-          </div>
-          <div className="flex shrink-0 items-center gap-0.5">
-            <Button
-              size="icon"
-              variant="ghost"
-              className={cn(
-                "size-7",
-                bookmark.pinned
-                  ? "text-amber-500 hover:text-amber-600"
-                  : "text-muted-foreground",
-              )}
-              title={bookmark.pinned ? "取消置顶" : "置顶"}
-              aria-label={bookmark.pinned ? "取消置顶" : "置顶"}
-              onClick={() => onTogglePin(bookmark)}
-            >
-              <Pin className={cn("size-3.5", bookmark.pinned && "fill-current")} />
-            </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              className="size-7 text-muted-foreground"
-              title="复制链接"
-              aria-label="复制链接"
-              onClick={() => onCopy(bookmark)}
-            >
-              <Copy className="size-3.5" />
-            </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              className="size-7 text-muted-foreground"
-              title="编辑"
-              aria-label="编辑"
-              onClick={() => onEdit(bookmark)}
-            >
-              <Pencil className="size-3.5" />
-            </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              className="size-7 text-muted-foreground hover:text-destructive"
-              title="删除"
-              aria-label="删除"
-              onClick={() => onDelete(bookmark)}
-            >
-              <Trash2 className="size-3.5" />
-            </Button>
-          </div>
+            title={bookmark.pinned ? "取消置顶" : "置顶"}
+            aria-label={bookmark.pinned ? "取消置顶" : "置顶"}
+            onClick={() => onTogglePin(bookmark)}
+          >
+            <Pin className={cn("size-3.5", bookmark.pinned && "fill-current")} />
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            className="size-7 text-muted-foreground"
+            title="复制链接"
+            aria-label="复制链接"
+            onClick={() => onCopy(bookmark)}
+          >
+            <Copy className="size-3.5" />
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            className="size-7 text-muted-foreground"
+            title="编辑"
+            aria-label="编辑"
+            onClick={() => onEdit(bookmark)}
+          >
+            <Pencil className="size-3.5" />
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            className="size-7 text-muted-foreground hover:text-destructive"
+            title="删除"
+            aria-label="删除"
+            onClick={() => onDelete(bookmark)}
+          >
+            <Trash2 className="size-3.5" />
+          </Button>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   )
 }
 
