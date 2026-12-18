@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -58,11 +59,48 @@ import type {
 } from "@/types"
 
 type Filter = "all" | "uncategorized" | number
+type ColumnCount = 2 | 3 | 4
 const PREVIEW_MAX_WIDTH = 640
 const HOVER_DELAY_MS = 300
 const PREVIEW_POPUP_WIDTH = 288
-const TABLE_GRID =
-  "grid grid-cols-[minmax(0,1fr)_140px] items-center gap-3 md:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_140px] lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_120px_140px]"
+const COLUMN_STORAGE_KEY = "url-manager-columns"
+const GRID_COLUMNS: Record<ColumnCount, string> = {
+  2: "sm:grid-cols-2",
+  3: "sm:grid-cols-2 lg:grid-cols-3",
+  4: "sm:grid-cols-2 lg:grid-cols-4",
+}
+
+function readColumnCount(): ColumnCount {
+  try {
+    const raw = window.localStorage.getItem(COLUMN_STORAGE_KEY)
+    if (raw === "2" || raw === "3" || raw === "4") {
+      return Number(raw) as ColumnCount
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 4
+}
+
+function GridFillers({ count, columns }: { count: number; columns: ColumnCount }) {
+  if (columns === 2) {
+    return count % 2 === 1 ? (
+      <div className="hidden bg-card sm:block" aria-hidden="true" />
+    ) : null
+  }
+  const twoColGap = count % 2 === 1 ? 1 : 0
+  const wideGap = (columns - (count % columns)) % columns
+  return (
+    <>
+      {twoColGap > 0 && (
+        <div className="hidden bg-card sm:block lg:hidden" aria-hidden="true" />
+      )}
+      {Array.from({ length: wideGap }, (_, index) => (
+        <div key={index} className="hidden bg-card lg:block" aria-hidden="true" />
+      ))}
+    </>
+  )
+}
 
 function domainOf(url: string): string {
   try {
@@ -214,6 +252,16 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [search, setSearch] = useState("")
   const [filter, setFilter] = useState<Filter>("all")
+  const [columns, setColumns] = useState<ColumnCount>(readColumnCount)
+
+  function changeColumns(next: ColumnCount) {
+    setColumns(next)
+    try {
+      window.localStorage.setItem(COLUMN_STORAGE_KEY, String(next))
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<Bookmark | null>(null)
@@ -586,15 +634,40 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
               onClick={() => setFilter("uncategorized")}
             />
           )}
-          <Button
-            variant="ghost"
-            size="sm"
-            className="ml-auto h-7 text-muted-foreground"
-            onClick={() => setCategoryDialogOpen(true)}
-          >
-            <Settings2 className="size-3.5" />
-            管理分类
-          </Button>
+          <div className="ml-auto flex items-center gap-1.5">
+            <div
+              className="flex items-center rounded-md border p-0.5"
+              role="group"
+              aria-label="每行显示列数"
+            >
+              {([2, 3, 4] as const).map((count) => (
+                <button
+                  key={count}
+                  type="button"
+                  onClick={() => changeColumns(count)}
+                  title={`每行 ${count} 个网址`}
+                  aria-pressed={columns === count}
+                  className={cn(
+                    "rounded px-2 py-0.5 text-xs font-medium transition-colors",
+                    columns === count
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {count}列
+                </button>
+              ))}
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 text-muted-foreground"
+              onClick={() => setCategoryDialogOpen(true)}
+            >
+              <Settings2 className="size-3.5" />
+              管理分类
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -630,68 +703,62 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
             : "当前分类下还没有网址"}
         </div>
       ) : (
-        <div className="overflow-hidden rounded-lg border bg-card">
-          <div
-            className={cn(
-              TABLE_GRID,
-              "border-b bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-muted-foreground",
-            )}
-          >
-            <span>网站</span>
-            <span className="hidden md:block">备注</span>
-            <span className="hidden lg:block">域名</span>
-            <span className="text-right">操作</span>
-          </div>
+        <div
+          className={cn(
+            "grid grid-cols-1 gap-px overflow-hidden rounded-lg border bg-border",
+            GRID_COLUMNS[columns],
+          )}
+        >
           {pinnedItems.length > 0 && (
-            <section>
-              <h3 className="flex items-center gap-1.5 border-b bg-muted/20 px-2.5 py-1.5 text-xs font-semibold">
+            <Fragment>
+              <h3 className="col-span-full flex items-center gap-1.5 bg-muted px-2.5 py-1.5 text-xs font-semibold">
                 <Pin className="size-3 fill-current text-amber-500" />
                 置顶
                 <span className="font-normal text-muted-foreground">
                   {pinnedItems.length}
                 </span>
               </h3>
-              <div className="divide-y">
-                {pinnedItems.map((bookmark) => (
-                  <BookmarkRow
-                    key={bookmark.id}
-                    bookmark={bookmark}
-                    showCategory
-                    onHoverStart={scheduleHover}
-                    onHoverEnd={clearHover}
-                    onTogglePin={(item) => void handleTogglePin(item)}
-                    onCopy={(item) => void handleCopy(item)}
-                    onEdit={openEdit}
-                    onDelete={(item) => void handleDelete(item)}
-                  />
-                ))}
-              </div>
-            </section>
+              {pinnedItems.map((bookmark) => (
+                <BookmarkRow
+                  key={bookmark.id}
+                  bookmark={bookmark}
+                  showCategory
+                  showDomain={columns === 2}
+                  onHoverStart={scheduleHover}
+                  onHoverEnd={clearHover}
+                  onTogglePin={(item) => void handleTogglePin(item)}
+                  onCopy={(item) => void handleCopy(item)}
+                  onEdit={openEdit}
+                  onDelete={(item) => void handleDelete(item)}
+                />
+              ))}
+              <GridFillers count={pinnedItems.length} columns={columns} />
+            </Fragment>
           )}
 
           {categoryGroups.map((group) => (
-            <section key={group.key}>
-              <h3 className="flex items-center gap-1.5 border-b bg-muted/20 px-2.5 py-1.5 text-xs font-semibold">
+            <Fragment key={group.key}>
+              <h3 className="col-span-full flex items-center gap-1.5 bg-muted px-2.5 py-1.5 text-xs font-semibold">
                 {group.label}
                 <span className="font-normal text-muted-foreground">
                   {group.items.length}
                 </span>
               </h3>
-              <div className="divide-y">
-                {group.items.map((bookmark) => (
-                  <BookmarkRow
-                    key={bookmark.id}
-                    bookmark={bookmark}
-                    onHoverStart={scheduleHover}
-                    onHoverEnd={clearHover}
-                    onTogglePin={(item) => void handleTogglePin(item)}
-                    onCopy={(item) => void handleCopy(item)}
-                    onEdit={openEdit}
-                    onDelete={(item) => void handleDelete(item)}
-                  />
-                ))}
-              </div>
-            </section>
+              {group.items.map((bookmark) => (
+                <BookmarkRow
+                  key={bookmark.id}
+                  bookmark={bookmark}
+                  showDomain={columns === 2}
+                  onHoverStart={scheduleHover}
+                  onHoverEnd={clearHover}
+                  onTogglePin={(item) => void handleTogglePin(item)}
+                  onCopy={(item) => void handleCopy(item)}
+                  onEdit={openEdit}
+                  onDelete={(item) => void handleDelete(item)}
+                />
+              ))}
+              <GridFillers count={group.items.length} columns={columns} />
+            </Fragment>
           ))}
         </div>
       )}
@@ -775,6 +842,7 @@ function FilterPill({
 function BookmarkRow({
   bookmark,
   showCategory = false,
+  showDomain = false,
   onHoverStart,
   onHoverEnd,
   onTogglePin,
@@ -784,6 +852,7 @@ function BookmarkRow({
 }: {
   bookmark: Bookmark
   showCategory?: boolean
+  showDomain?: boolean
   onHoverStart: (bookmark: Bookmark, element: HTMLElement) => void
   onHoverEnd: () => void
   onTogglePin: (bookmark: Bookmark) => void
@@ -794,20 +863,17 @@ function BookmarkRow({
   const title = bookmark.title || domainOf(bookmark.url)
   return (
     <div
-      className={cn(
-        TABLE_GRID,
-        "group px-2.5 py-1.5 transition-colors hover:bg-accent/40",
-      )}
+      className="group relative flex min-w-0 items-center gap-2 bg-card px-2.5 py-1.5"
       onMouseEnter={(event) => onHoverStart(bookmark, event.currentTarget)}
       onMouseLeave={onHoverEnd}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <Favicon
-          key={bookmark.icon_url ?? bookmark.url}
-          bookmark={bookmark}
-          compact
-        />
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <Favicon
+        key={bookmark.icon_url ?? bookmark.url}
+        bookmark={bookmark}
+        compact
+      />
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-1.5">
           <a
             href={bookmark.url}
             target="_blank"
@@ -825,82 +891,76 @@ function BookmarkRow({
               {bookmark.category_name}
             </Badge>
           )}
+          {bookmark.has_preview && (
+            <Camera
+              className="size-3.5 shrink-0 text-muted-foreground"
+              aria-label="悬停查看预览图"
+            />
+          )}
+          {showDomain && (
+            <span
+              className="ml-auto hidden shrink-0 text-xs text-muted-foreground lg:inline"
+              title={bookmark.url}
+            >
+              {domainOf(bookmark.url)}
+            </span>
+          )}
         </div>
-      </div>
-      <div className="hidden min-w-0 md:block">
-        {bookmark.notes ? (
-          <span
-            className="block truncate text-xs text-muted-foreground"
+        {bookmark.notes && (
+          <p
+            className="truncate text-xs text-muted-foreground"
             title={bookmark.notes}
           >
             {bookmark.notes.replace(/\s+/g, " ")}
-          </span>
-        ) : (
-          <span className="block text-xs text-muted-foreground/40">—</span>
+          </p>
         )}
       </div>
-      <div className="hidden min-w-0 lg:block">
-        <span
-          className="block truncate text-xs text-muted-foreground"
-          title={bookmark.url}
+      <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 bg-[linear-gradient(to_left,var(--color-card)_0%,var(--color-card)_55%,transparent_100%)] pr-1.5 pl-10 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 max-sm:pointer-events-auto max-sm:opacity-100">
+        <Button
+          size="icon"
+          variant="ghost"
+          className={cn(
+            "size-7",
+            bookmark.pinned
+              ? "text-amber-500 hover:text-amber-600"
+              : "text-muted-foreground",
+          )}
+          title={bookmark.pinned ? "取消置顶" : "置顶"}
+          aria-label={bookmark.pinned ? "取消置顶" : "置顶"}
+          onClick={() => onTogglePin(bookmark)}
         >
-          {domainOf(bookmark.url)}
-        </span>
-      </div>
-      <div className="flex items-center justify-end gap-0.5">
-        {bookmark.has_preview && (
-          <Camera
-            className="mr-0.5 size-3.5 shrink-0 text-muted-foreground"
-            aria-label="悬停查看预览图"
-          />
-        )}
-        <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-sm:opacity-100">
-          <Button
-            size="icon"
-            variant="ghost"
-            className={cn(
-              "size-7",
-              bookmark.pinned
-                ? "text-amber-500 hover:text-amber-600"
-                : "text-muted-foreground",
-            )}
-            title={bookmark.pinned ? "取消置顶" : "置顶"}
-            aria-label={bookmark.pinned ? "取消置顶" : "置顶"}
-            onClick={() => onTogglePin(bookmark)}
-          >
-            <Pin className={cn("size-3.5", bookmark.pinned && "fill-current")} />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            className="size-7 text-muted-foreground"
-            title="复制链接"
-            aria-label="复制链接"
-            onClick={() => onCopy(bookmark)}
-          >
-            <Copy className="size-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            className="size-7 text-muted-foreground"
-            title="编辑"
-            aria-label="编辑"
-            onClick={() => onEdit(bookmark)}
-          >
-            <Pencil className="size-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            className="size-7 text-muted-foreground hover:text-destructive"
-            title="删除"
-            aria-label="删除"
-            onClick={() => onDelete(bookmark)}
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        </div>
+          <Pin className={cn("size-3.5", bookmark.pinned && "fill-current")} />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7 text-muted-foreground"
+          title="复制链接"
+          aria-label="复制链接"
+          onClick={() => onCopy(bookmark)}
+        >
+          <Copy className="size-3.5" />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7 text-muted-foreground"
+          title="编辑"
+          aria-label="编辑"
+          onClick={() => onEdit(bookmark)}
+        >
+          <Pencil className="size-3.5" />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7 text-muted-foreground hover:text-destructive"
+          title="删除"
+          aria-label="删除"
+          onClick={() => onDelete(bookmark)}
+        >
+          <Trash2 className="size-3.5" />
+        </Button>
       </div>
     </div>
   )
