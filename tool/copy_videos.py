@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把 27.5G版本 目录下的视频平铺汇总到目标目录，重命名为「父目录名-序号.扩展名」。
+"""把源目录下的视频平铺汇总到目标目录，重命名为「父目录名-序号.扩展名」。
 
 规则：
 - 仅处理视频扩展名（wmv/mp4/avi/mkv/rmvb/mov/3gp/ts/flv，不区分大小写）
-- 前缀 = 文件直接父目录名（最内层；第5部裸文件即"第5部"）
+- 前缀 = 文件直接父目录名（最内层目录名）
 - 组内按文件名自然排序（Video 2 排在 Video 10 前），依次编 -1、-2…
 - 目标名若已被占用（目标目录已有同名文件，或本次已分配），自动往后顺延编号
   （-2、-3…），绝不覆盖
 
 用法：
-    python copy_videos.py                # 预览模式，只打印映射表
-    python copy_videos.py --run          # 真正执行复制
-    python copy_videos.py --run --move   # 改为移动（原文件会被移走）
+    python copy_videos.py SRC DST                # 预览模式，只打印映射表
+    python copy_videos.py SRC DST --run          # 真正执行复制
+    python copy_videos.py SRC DST --run --move   # 改为移动（原文件会被移走）
 """
 import argparse
 import os
@@ -21,8 +21,6 @@ import shutil
 import sys
 from pathlib import Path
 
-SRC = Path(r"E:\f盘旧数据\video\27.5G版本")
-DST = Path(r"E:\f盘旧数据\video\视频汇总")
 VIDEO_EXTS = {".wmv", ".mp4", ".avi", ".mkv", ".rmvb", ".mov", ".3gp", ".ts", ".flv"}
 
 
@@ -41,7 +39,7 @@ def collect_videos(src):
     return files
 
 
-def build_mapping(files, dst):
+def build_mapping(files, src, dst):
     """按父目录分组、组内自然排序，生成 (源路径, 目标文件名) 列表。
 
     目标名被占用时自动顺延编号。返回 (mapping, bumped)，bumped 记录发生顺延的条目。
@@ -63,7 +61,7 @@ def build_mapping(files, dst):
                 n += 1
             target = f"{prefix}-{n}{f.suffix}"
             if n > idx:  # 编号比自然位置靠后 => 因重名被顺延
-                bumped.append((os.path.relpath(f, SRC), target))
+                bumped.append((os.path.relpath(f, src), target))
             taken.add(target.lower())
             mapping.append((f, target))
             n += 1
@@ -72,15 +70,18 @@ def build_mapping(files, dst):
 
 def main():
     ap = argparse.ArgumentParser(description="视频汇总（默认预览，--run 才真正执行）")
+    ap.add_argument("src", type=Path, help="源目录（递归查找视频）")
+    ap.add_argument("dst", type=Path, help="目标目录（平铺输出）")
     ap.add_argument("--run", action="store_true", help="真正执行复制/移动")
     ap.add_argument("--move", action="store_true", help="用移动代替复制（原文件会被移走）")
     args = ap.parse_args()
+    SRC, DST = args.src, args.dst
 
     if not SRC.is_dir():
         sys.exit(f"源目录不存在: {SRC}")
 
     files = collect_videos(SRC)
-    mapping, bumped = build_mapping(files, DST)
+    mapping, bumped = build_mapping(files, SRC, DST)
     action = "移动" if args.move else "复制"
 
     print(f"源目录: {SRC}")
