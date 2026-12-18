@@ -529,7 +529,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-muted/30">
       <header className="border-b bg-background">
-        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3 px-4 py-4">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-4">
           <div className="flex items-center gap-3">
             <div className="flex size-9 items-center justify-center rounded-lg bg-primary text-primary-foreground">
               <Film className="size-5" />
@@ -553,7 +553,7 @@ export default function App() {
             )}
           </div>
         </div>
-        <div className="mx-auto max-w-3xl px-4">
+        <div className="mx-auto max-w-5xl px-4">
           <nav className="flex gap-1">
             <button
               type="button"
@@ -600,7 +600,7 @@ export default function App() {
 
       <main
         className={cn(
-          "mx-auto max-w-3xl space-y-6 px-4 py-6",
+          "mx-auto max-w-5xl space-y-6 px-4 py-6",
           page !== "download" && "hidden",
         )}
       >
@@ -993,7 +993,7 @@ export default function App() {
 
       <main
         className={cn(
-          "mx-auto max-w-3xl space-y-6 px-4 py-6",
+          "mx-auto max-w-5xl space-y-6 px-4 py-6",
           page !== "subtitle" && "hidden",
         )}
       >
@@ -1002,7 +1002,7 @@ export default function App() {
 
       <main
         className={cn(
-          "mx-auto max-w-3xl space-y-6 px-4 py-6",
+          "mx-auto max-w-5xl space-y-6 px-4 py-6",
           page !== "links" && "hidden",
         )}
       >
