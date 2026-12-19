@@ -142,3 +142,130 @@ export interface ImportBookmarksResult {
   skipped: number
   categories_created: number
 }
+
+export type TermSourceKind = "manual" | "paste" | "analysis"
+
+export interface TermSourceItem {
+  kind: TermSourceKind
+  created_at: number
+  batch_id: string | null
+  batch_label: string
+  detail: Record<string, unknown>
+}
+
+export interface TermAnalysisMetrics {
+  batch_id: string | null
+  batch_label: string
+  count: number | null
+  doc_freq: number | null
+  coverage: number | null
+  heat: number | null
+  generated_at: string | null
+}
+
+export interface SearchTerm {
+  id: string
+  term: string
+  norm_term: string
+  note: string
+  sources: TermSourceKind[]
+  source_items: TermSourceItem[]
+  use_count: number
+  last_used_at: number | null
+  created_at: number
+  updated_at: number
+  archived_at: number | null
+  analysis: TermAnalysisMetrics | null
+}
+
+export interface SearchTermSummary {
+  total: number
+  by_source: Record<TermSourceKind, number>
+  multi_source: number
+}
+
+export interface SearchTermListResponse {
+  terms: SearchTerm[]
+  summary: SearchTermSummary
+}
+
+export type PasteItemStatus =
+  | "new"
+  | "existing"
+  | "duplicate"
+  | "archived"
+  | "invalid"
+
+export interface PastePreviewItem {
+  line_no: number
+  term: string
+  norm_term: string
+  status: PasteItemStatus
+  existing_id: string | null
+  reason: string | null
+}
+
+export interface PastePreviewSummary {
+  lines: number
+  valid: number
+  new: number
+  existing: number
+  duplicate: number
+  archived: number
+  invalid: number
+}
+
+export interface PastePreviewResponse {
+  items: PastePreviewItem[]
+  summary: PastePreviewSummary
+}
+
+export interface PasteCommitResponse {
+  batch_id: string
+  created: number
+  skipped: number
+}
+
+export interface SearchTermDayEntry {
+  id: string
+  term: string
+  count: number
+  sources: TermSourceKind[]
+}
+
+export interface SearchTermDaily {
+  date: string
+  count: number
+  terms: SearchTermDayEntry[]
+}
+
+export interface SearchTermRankItem {
+  id: string
+  term: string
+  sources: TermSourceKind[]
+  use_count: number
+  last_used_at: number | null
+  analysis: TermAnalysisMetrics | null
+}
+
+export interface SearchTermStatsSummary extends SearchTermSummary {
+  today_total: number
+  last7_total: number
+  range_total: number
+  active_days: number
+  longest_streak: number
+  top_term: { id: string; term: string; use_count: number } | null
+}
+
+export interface SearchTermStats {
+  range: { from: string; to: string; days: number }
+  summary: SearchTermStatsSummary
+  daily: SearchTermDaily[]
+  ranking: SearchTermRankItem[]
+}
+
+export interface UseTermResponse {
+  date: string
+  today_count: number
+  term: SearchTerm
+}
