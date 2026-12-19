@@ -154,7 +154,7 @@ function logLineClass(line: string): string {
 
 export default function App() {
   const [page, setPage] = useState<"download" | "subtitle" | "links" | "terms">(
-    "links",
+    "terms",
   )
   const [health, setHealth] = useState<Health | null>(null)
   const [url, setUrl] = useState(() => {
@@ -561,19 +561,6 @@ export default function App() {
           <nav className="flex gap-1">
             <button
               type="button"
-              onClick={() => setPage("links")}
-              className={cn(
-                "flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors",
-                page === "links"
-                  ? "border-primary text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <Globe className="size-4" />
-              网址管理
-            </button>
-            <button
-              type="button"
               onClick={() => setPage("terms")}
               className={cn(
                 "flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors",
@@ -584,6 +571,19 @@ export default function App() {
             >
               <Search className="size-4" />
               搜索词管理
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage("links")}
+              className={cn(
+                "flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors",
+                page === "links"
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Globe className="size-4" />
+              网址管理
             </button>
             <button
               type="button"
