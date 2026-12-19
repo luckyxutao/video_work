@@ -6,8 +6,14 @@ import type {
   Health,
   HistoryRecord,
   ImportBookmarksResult,
+  PasteCommitResponse,
+  PastePreviewResponse,
+  SearchTerm,
+  SearchTermListResponse,
+  SearchTermStats,
   SubtitleJobSnapshot,
   TaskSnapshot,
+  UseTermResponse,
   VideoInfo,
 } from "@/types"
 
@@ -57,17 +63,39 @@ export interface BookmarkPayload {
   icon_url: string | null
 }
 
+export class ApiError extends Error {
+  status: number
+  detail: unknown
+
+  constructor(message: string, status: number, detail: unknown) {
+    super(message)
+    this.name = "ApiError"
+    this.status = status
+    this.detail = detail
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
   if (!response.ok) {
     let message = `请求失败（${response.status}）`
+    let detail: unknown = null
     try {
       const data = (await response.json()) as { detail?: unknown }
-      if (typeof data.detail === "string") message = data.detail
+      detail = data.detail ?? null
+      if (typeof data.detail === "string") {
+        message = data.detail
+      } else if (
+        data.detail &&
+        typeof data.detail === "object" &&
+        typeof (data.detail as { message?: unknown }).message === "string"
+      ) {
+        message = (data.detail as { message: string }).message
+      }
     } catch {
       // Non-JSON error body, keep the default message.
     }
-    throw new Error(message)
+    throw new ApiError(message, response.status, detail)
   }
   return response.json() as Promise<T>
 }
@@ -192,6 +220,65 @@ export const api = {
     request<{ ok: boolean }>(`/api/bookmarks/categories/${id}`, {
       method: "DELETE",
     }),
+  listSearchTerms: (includeArchived = false) =>
+    request<SearchTermListResponse>(
+      includeArchived
+        ? "/api/search-terms?include_archived=true"
+        : "/api/search-terms",
+    ),
+  createSearchTerm: (payload: { term: string; note?: string }) =>
+    request<SearchTerm>("/api/search-terms", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  updateSearchTerm: (
+    id: string,
+    payload: { term?: string; note?: string },
+  ) =>
+    request<SearchTerm>(`/api/search-terms/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  archiveSearchTerm: (id: string) =>
+    request<{ ok: boolean }>(`/api/search-terms/${id}`, { method: "DELETE" }),
+  deleteSearchTerm: (id: string) =>
+    request<{ ok: boolean }>(`/api/search-terms/${id}?purge=true`, {
+      method: "DELETE",
+    }),
+  restoreSearchTerm: (id: string) =>
+    request<SearchTerm>(`/api/search-terms/${id}/restore`, {
+      method: "POST",
+    }),
+  useSearchTerm: (id: string) =>
+    request<UseTermResponse>(`/api/search-terms/${id}/use`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ delta: 1 }),
+    }),
+  previewSearchTermsPaste: (payload: {
+    text: string
+    split_mode: "line" | "line+delims"
+  }) =>
+    request<PastePreviewResponse>("/api/search-terms/paste/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  commitSearchTermsPaste: (payload: {
+    text: string
+    split_mode: "line" | "line+delims"
+    batch_note?: string
+    selected?: string[]
+  }) =>
+    request<PasteCommitResponse>("/api/search-terms/paste", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  getSearchTermStats: (days: number) =>
+    request<SearchTermStats>(`/api/search-terms/stats?days=${days}`),
 }
 
 function withFilename(path: string, filename?: string): string {

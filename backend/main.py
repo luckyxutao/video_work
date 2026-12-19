@@ -36,6 +36,7 @@ from downloader import (
 )
 from bookmarks import router as bookmarks_router
 from history import history_store
+from search_terms import router as search_terms_router
 from simplify import to_simplified
 from subtitles import (
     DEFAULT_MODEL,
@@ -61,6 +62,7 @@ app.add_middleware(
 manager = TaskManager()
 
 app.include_router(bookmarks_router)
+app.include_router(search_terms_router)
 
 
 class ParseRequest(BaseModel):

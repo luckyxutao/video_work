@@ -23,6 +23,7 @@ import {
   Pause,
   Play,
   RefreshCw,
+  Search,
   Terminal,
   Trash2,
 } from "lucide-react"
@@ -45,6 +46,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { SearchTermsPage } from "@/components/search-terms"
 import { SubtitleTranslatorPage } from "@/components/subtitle-translator"
 import { UrlManagerPage } from "@/components/url-manager"
 import { Input } from "@/components/ui/input"
@@ -151,7 +153,9 @@ function logLineClass(line: string): string {
 }
 
 export default function App() {
-  const [page, setPage] = useState<"download" | "subtitle" | "links">("links")
+  const [page, setPage] = useState<"download" | "subtitle" | "links" | "terms">(
+    "links",
+  )
   const [health, setHealth] = useState<Health | null>(null)
   const [url, setUrl] = useState(() => {
     try {
@@ -567,6 +571,19 @@ export default function App() {
             >
               <Globe className="size-4" />
               网址管理
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage("terms")}
+              className={cn(
+                "flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors",
+                page === "terms"
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Search className="size-4" />
+              搜索词管理
             </button>
             <button
               type="button"
@@ -1007,6 +1024,15 @@ export default function App() {
         )}
       >
         <UrlManagerPage active={page === "links"} />
+      </main>
+
+      <main
+        className={cn(
+          "mx-auto max-w-5xl space-y-6 px-4 py-6",
+          page !== "terms" && "hidden",
+        )}
+      >
+        <SearchTermsPage active={page === "terms"} />
       </main>
 
       <DownloadNameDialog
