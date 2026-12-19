@@ -7,16 +7,13 @@ import {
   type FormEvent,
 } from "react"
 import {
-  Archive,
   Check,
-  ChevronDown,
-  ChevronRight,
   ClipboardPaste,
-  Copy,
   Loader2,
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   Upload,
@@ -24,7 +21,6 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -51,7 +47,6 @@ import type {
   PastePreviewResponse,
   SearchTerm,
   SearchTermListResponse,
-  TermSourceItem,
   TermSourceKind,
 } from "@/types"
 
@@ -159,102 +154,25 @@ function formatWhen(ts: number | null): string {
     : `${date.getFullYear()}-${mm}-${dd}`
 }
 
-function formatFullTime(ts: number): string {
-  return new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false })
-}
-
-function describeSourceItem(item: TermSourceItem): string {
-  const when = formatFullTime(item.created_at)
-  if (item.kind === "manual") return `手动输入 · ${when}`
-  if (item.kind === "paste") {
-    const raw = typeof item.detail.raw === "string" ? item.detail.raw : ""
-    const parts = [
-      item.batch_label,
-      raw ? `原文：${raw}` : "",
-      when,
-    ].filter(Boolean)
-    return `批量粘贴 · ${parts.join(" · ")}`
-  }
-  const count = item.detail.count
-  const docFreq = item.detail.doc_freq
-  const coverage = item.detail.coverage
-  const parts = [
-    item.batch_label,
-    typeof count === "number" ? `出现 ${count} 次` : "",
-    typeof docFreq === "number" ? `覆盖 ${docFreq}` : "",
-    typeof coverage === "number"
-      ? `覆盖率 ${(coverage * 100).toFixed(1)}%`
-      : "",
-    when,
-  ].filter(Boolean)
-  return `分析导入 · ${parts.join(" · ")}`
-}
-
-function SourceBadges({
-  items,
-  kinds,
-  compact = false,
-}: {
-  items?: TermSourceItem[]
-  kinds?: TermSourceKind[]
-  compact?: boolean
-}) {
-  const resolved = kinds ?? items?.map((item) => item.kind) ?? []
-  const unique = SOURCE_ORDER.filter((kind) => resolved.includes(kind))
-  const title =
-    items && items.length > 0
-      ? items.map(describeSourceItem).join("\n")
-      : undefined
-  return (
-    <span className="inline-flex flex-wrap items-center gap-1" title={title}>
-      {unique.map((kind) => (
-        <Badge
-          key={kind}
-          variant="outline"
-          className={cn(
-            SOURCE_META[kind].className,
-            "font-normal",
-            compact ? "px-1.5 py-0 text-[10px]" : "text-[11px]",
-          )}
-        >
-          <span
-            className="size-1.5 rounded-full"
-            style={{ backgroundColor: SOURCE_META[kind].dot }}
-            aria-hidden="true"
-          />
-          {SOURCE_META[kind].label}
-        </Badge>
-      ))}
-    </span>
-  )
+function formatCount(value: number): string {
+  const trim = (num: number) => num.toFixed(1).replace(/\.0$/, "")
+  if (value >= 10000) return `${trim(value / 10000)}w`
+  if (value >= 1000) return `${trim(value / 1000)}k`
+  return String(value)
 }
 
 // --- Card heat palette (pastel, usage-based) --------------------------------
 
-// 单色浅色热度色阶（低饱和度的鼠尾草绿 / 青瓷绿，由浅到深，整体偏浅更耐看）。
+// 单色浅色热度色阶（暖橙 / 杏色，平涂无渐变，由浅到深，接近 VS Code 侧栏选中的暖橙色）。
 const CARD_HEAT_RAMP = [
-  "#f4f8f2",
-  "#e3ecdf",
-  "#d1dfcd",
-  "#bfd3ba",
-  "#aec7a8",
-  "#9dbb95",
+  "#fff5ea",
+  "#ffe8d2",
+  "#ffd9b5",
+  "#ffc898",
+  "#fbb67c",
+  "#f4a261",
 ]
 const CARD_HEAT_GRADIENT = `linear-gradient(90deg, ${CARD_HEAT_RAMP.join(", ")})`
-
-function mixHex(color: string, target: string, amount: number): string {
-  const parse = (value: string) => [
-    parseInt(value.slice(1, 3), 16),
-    parseInt(value.slice(3, 5), 16),
-    parseInt(value.slice(5, 7), 16),
-  ]
-  const from = parse(color)
-  const to = parse(target)
-  const mixed = from.map((channel, index) =>
-    Math.round(channel + (to[index] - channel) * amount),
-  )
-  return `#${mixed.map((v) => v.toString(16).padStart(2, "0")).join("")}`
-}
 
 // 对数色阶：t = ln(1 + 次数) / ln(1 + 最大次数)，再映射到单色浅绿色阶。
 // 取对数压缩长尾，1 次、4 次、16 次能拉开明显深浅，同时不会被最高次数“拉平”。
@@ -307,7 +225,6 @@ function TermRow({
   maxUseCount,
   onCopy,
   onEdit,
-  onArchive,
   onDelete,
 }: {
   term: SearchTerm
@@ -315,11 +232,10 @@ function TermRow({
   maxUseCount: number
   onCopy: (term: SearchTerm) => void
   onEdit: (term: SearchTerm) => void
-  onArchive: (term: SearchTerm) => void
   onDelete: (term: SearchTerm) => void
 }) {
   const heat = cardHeatColor(term.use_count, maxUseCount)
-  const mutedText = heat ? "text-slate-600/85" : "text-slate-500"
+  const noteColor = heat ? "text-slate-600/80" : "text-slate-400"
   const iconColor = heat
     ? "text-slate-500/80 hover:bg-white/70 hover:text-slate-800"
     : "text-slate-400 hover:bg-muted hover:text-slate-700"
@@ -329,157 +245,78 @@ function TermRow({
   return (
     <div
       id={`term-row-${term.id}`}
+      role="button"
+      tabIndex={0}
+      onClick={() => onCopy(term)}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault()
+          onCopy(term)
+        }
+      }}
       className={cn(
-        "flex flex-col gap-1.5 rounded-xl border bg-card p-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all duration-200 hover:-translate-y-px hover:shadow-[0_8px_18px_-10px_rgba(15,23,42,0.22)]",
+        "relative flex h-9 cursor-pointer items-center gap-2 rounded-xl border bg-card px-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all duration-200 outline-none hover:-translate-y-px hover:shadow-[0_8px_18px_-10px_rgba(15,23,42,0.22)] focus-visible:ring-2 focus-visible:ring-ring",
         heat && "border-black/[0.06]",
         highlighted &&
           "border-primary/60 bg-accent/70 ring-1 ring-primary/40",
       )}
-      style={
-        heat && !highlighted
-          ? {
-              backgroundImage: `linear-gradient(135deg, ${mixHex(
-                heat,
-                "#ffffff",
-                0.55,
-              )} 0%, ${heat} 100%)`,
-            }
-          : undefined
-      }
+      style={heat && !highlighted ? { backgroundColor: heat } : undefined}
     >
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => onCopy(term)}
-          title={`${term.term}\n点击复制该词并记录一次使用`}
-          className="min-w-0 flex-1 truncate text-left text-sm font-medium underline-offset-2 hover:underline"
-        >
-          {term.term}
-        </button>
+      <span
+        title={`${term.term}\n点击卡片复制该词`}
+        className="min-w-0 shrink truncate text-left text-sm font-medium"
+      >
+        {term.term}
+      </span>
+      {term.note ? (
         <span
-          className={cn(
-            "shrink-0 text-[11px] tabular-nums",
-            mutedText,
-          )}
-          title={`最近使用 ${formatWhen(term.last_used_at)}`}
-        >
-          复制{" "}
-          <span className="font-medium text-foreground">{term.use_count}</span>
-        </span>
-      </div>
-      {term.note && (
-        <p
-          className={cn("line-clamp-1 text-xs", mutedText)}
           title={term.note}
+          className={cn("min-w-0 flex-1 truncate text-xs", noteColor)}
         >
           {term.note.replace(/\s+/g, " ")}
-        </p>
+        </span>
+      ) : (
+        <span className="min-w-0 flex-1" />
       )}
-      <div className="flex flex-wrap items-center justify-between gap-1">
-        <SourceBadges items={term.source_items} compact />
-        <div className="-mr-1 flex shrink-0 items-center gap-0.5">
-          <Button
-            size="icon"
-            variant="ghost"
-            className={cn("size-6", iconColor)}
-            title="复制"
-            aria-label={`复制 ${term.term}`}
-            onClick={() => onCopy(term)}
-          >
-            <Copy className="size-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            className={cn("size-6", iconColor)}
-            title="编辑"
-            aria-label={`编辑 ${term.term}`}
-            onClick={() => onEdit(term)}
-          >
-            <Pencil className="size-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            className={cn("size-6", iconColor)}
-            title="归档（可在已归档中恢复）"
-            aria-label={`归档 ${term.term}`}
-            onClick={() => onArchive(term)}
-          >
-            <Archive className="size-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            className={cn("size-6", deleteColor)}
-            title="彻底删除"
-            aria-label={`删除 ${term.term}`}
-            onClick={() => onDelete(term)}
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function ArchivedRow({
-  term,
-  onRestore,
-  onDelete,
-}: {
-  term: SearchTerm
-  onRestore: (term: SearchTerm) => void
-  onDelete: (term: SearchTerm) => void
-}) {
-  return (
-    <div className="flex flex-col gap-2 bg-card p-3 sm:flex-row sm:items-center sm:justify-between">
-      <div className="min-w-0 space-y-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-sm font-medium text-muted-foreground">
-            {term.term}
-          </span>
-          <Badge
-            variant="outline"
-            className="border-transparent bg-muted text-[11px] font-normal text-muted-foreground"
-          >
-            已归档
-          </Badge>
-          <SourceBadges items={term.source_items} />
-        </div>
-        {term.note && (
-          <p className="line-clamp-2 text-xs whitespace-pre-line text-muted-foreground">
-            {term.note}
-          </p>
-        )}
-      </div>
-      <div className="flex shrink-0 items-center gap-2 sm:justify-end">
-        <div className="text-right text-[11px] leading-tight text-muted-foreground">
-          <p>归档于 {formatWhen(term.archived_at)}</p>
-          <p>累计复制 {term.use_count} 次（保留）</p>
-        </div>
+      <span className="-mr-1 flex shrink-0 items-center gap-0.5">
         <Button
-          size="sm"
-          variant="outline"
-          className="h-8"
-          title="恢复到搜索词列表"
-          onClick={() => onRestore(term)}
+          size="icon"
+          variant="ghost"
+          className={cn("size-6", iconColor)}
+          title="编辑"
+          aria-label={`编辑 ${term.term}`}
+          onClick={(event) => {
+            event.stopPropagation()
+            onEdit(term)
+          }}
         >
-          <RefreshCw className="size-3.5" />
-          恢复
+          <Pencil className="size-3.5" />
         </Button>
         <Button
           size="icon"
           variant="ghost"
-          className="size-8 text-muted-foreground hover:text-destructive"
+          className={cn("size-6", deleteColor)}
           title="彻底删除"
           aria-label={`删除 ${term.term}`}
-          onClick={() => onDelete(term)}
+          onClick={(event) => {
+            event.stopPropagation()
+            onDelete(term)
+          }}
         >
-          <Trash2 className="size-4" />
+          <Trash2 className="size-3.5" />
         </Button>
-      </div>
+      </span>
+      {term.use_count > 0 && (
+        <span
+          className="pointer-events-none absolute -top-1.5 -right-1.5 rounded-full bg-white/95 px-1.5 py-px text-[10px] leading-4 font-semibold text-slate-600 tabular-nums shadow-sm ring-1 ring-black/[0.06]"
+          title={`累计复制 ${term.use_count} 次 · 最近使用 ${formatWhen(
+            term.last_used_at,
+          )}`}
+        >
+          {formatCount(term.use_count)}
+        </span>
+      )}
     </div>
   )
 }
@@ -507,11 +344,10 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
   const [formOpen, setFormOpen] = useState(false)
   const [editingTerm, setEditingTerm] = useState<SearchTerm | null>(null)
   const [pasteOpen, setPasteOpen] = useState(false)
-  const [archiveTarget, setArchiveTarget] = useState<SearchTerm | null>(null)
-  const [archiving, setArchiving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<SearchTerm | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const [showArchived, setShowArchived] = useState(false)
+  const [resetOpen, setResetOpen] = useState(false)
+  const [resetting, setResetting] = useState(false)
 
   const searchRef = useRef<HTMLInputElement>(null)
   const lastCountedRef = useRef<Map<string, number>>(new Map())
@@ -519,7 +355,7 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
 
   const refreshAll = useCallback(async () => {
     try {
-      const list = await api.listSearchTerms(true)
+      const list = await api.listSearchTerms()
       setData(list)
       setLoadError(null)
     } catch (error) {
@@ -612,21 +448,6 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
     }, 60)
   }
 
-  async function confirmArchive() {
-    if (!archiveTarget) return
-    setArchiving(true)
-    try {
-      await api.archiveSearchTerm(archiveTarget.id)
-      toast.success("已归档", { description: archiveTarget.term })
-      setArchiveTarget(null)
-      await reload()
-    } catch (error) {
-      toast.error(errorMessage(error, "归档失败"))
-    } finally {
-      setArchiving(false)
-    }
-  }
-
   async function confirmDelete() {
     if (!deleteTarget || deleting) return
     setDeleting(true)
@@ -642,13 +463,23 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
     }
   }
 
-  async function handleRestore(term: SearchTerm) {
+  async function confirmResetUsage() {
+    if (resetting) return
+    setResetting(true)
     try {
-      await api.restoreSearchTerm(term.id)
-      toast.success("已恢复", { description: term.term })
+      const result = await api.resetSearchTermUsage()
+      toast.success("使用数据已重置", {
+        description: result.total_count
+          ? `已清空 ${result.total_count} 次使用记录`
+          : "原本就没有使用记录",
+      })
+      setResetOpen(false)
+      lastCountedRef.current.clear()
       await reload()
     } catch (error) {
-      toast.error(errorMessage(error, "恢复失败"))
+      toast.error(errorMessage(error, "重置失败"))
+    } finally {
+      setResetting(false)
     }
   }
 
@@ -656,11 +487,6 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
     () => data?.terms.filter((term) => term.archived_at === null) ?? [],
     [data],
   )
-  const archivedTerms = useMemo(
-    () => data?.terms.filter((term) => term.archived_at !== null) ?? [],
-    [data],
-  )
-
   const filteredTerms = useMemo(() => {
     if (!data) return []
     const query = search.trim().toLowerCase()
@@ -718,6 +544,16 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
           </Button>
           <Button
             variant="ghost"
+            size="sm"
+            className="text-muted-foreground"
+            onClick={() => setResetOpen(true)}
+            title="清空所有搜索词的复制次数与最近使用时间"
+          >
+            <RotateCcw className="size-3.5" />
+            重置使用数据
+          </Button>
+          <Button
+            variant="ghost"
             size="icon"
             onClick={() => void refreshAll()}
             title="刷新"
@@ -767,25 +603,6 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
         </div>
       ) : (
         <>
-          {activeTerms.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed py-10 text-center text-sm text-muted-foreground">
-              <div className="space-y-1">
-                <p className="font-medium text-foreground">没有使用中的搜索词</p>
-                <p>可以手动新增、批量粘贴，或从下方已归档中恢复。</p>
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <Button onClick={openCreate}>
-                  <Plus className="size-4" />
-                  手动新增
-                </Button>
-                <Button variant="outline" onClick={() => setPasteOpen(true)}>
-                  <ClipboardPaste className="size-4" />
-                  批量粘贴
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <>
           <div className="flex flex-col gap-2">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <div className="relative flex-1">
@@ -907,45 +724,9 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
                   maxUseCount={maxUseCount}
                   onCopy={(item) => void handleCopyTerm(item)}
                   onEdit={openEdit}
-                  onArchive={setArchiveTarget}
                   onDelete={setDeleteTarget}
                 />
               ))}
-            </div>
-          )}
-            </>
-          )}
-
-          {archivedTerms.length > 0 && (
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => setShowArchived((value) => !value)}
-                aria-expanded={showArchived}
-                className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
-              >
-                {showArchived ? (
-                  <ChevronDown className="size-4" />
-                ) : (
-                  <ChevronRight className="size-4" />
-                )}
-                已归档
-                <span className="text-xs font-normal">
-                  （{archivedTerms.length}）
-                </span>
-              </button>
-              {showArchived && (
-                <div className="divide-y overflow-hidden rounded-lg border bg-card">
-                  {archivedTerms.map((term) => (
-                    <ArchivedRow
-                      key={term.id}
-                      term={term}
-                      onRestore={(item) => void handleRestore(item)}
-                      onDelete={setDeleteTarget}
-                    />
-                  ))}
-                </div>
-              )}
             </div>
           )}
         </>
@@ -969,40 +750,39 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
       />
 
       <Dialog
-        open={archiveTarget !== null}
+        open={resetOpen}
         onOpenChange={(open) => {
-          if (!open && !archiving) setArchiveTarget(null)
+          if (!open && !resetting) setResetOpen(false)
         }}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>归档搜索词</DialogTitle>
+            <DialogTitle>重置使用数据</DialogTitle>
             <DialogDescription>
-              归档后「{archiveTarget?.term}
-              」不再出现在列表与统计中，来源与使用记录会保留。
+              将清空所有搜索词的复制次数与最近使用时间（卡片热力底色全部恢复为白底），词条本身保留。此操作无法恢复。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button
               type="button"
               variant="outline"
-              disabled={archiving}
-              onClick={() => setArchiveTarget(null)}
+              disabled={resetting}
+              onClick={() => setResetOpen(false)}
             >
               取消
             </Button>
             <Button
               type="button"
               variant="destructive"
-              disabled={archiving}
-              onClick={() => void confirmArchive()}
+              disabled={resetting}
+              onClick={() => void confirmResetUsage()}
             >
-              {archiving ? (
+              {resetting ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : (
-                <Archive className="size-4" />
+                <RotateCcw className="size-4" />
               )}
-              归档
+              重置使用数据
             </Button>
           </DialogFooter>
         </DialogContent>
