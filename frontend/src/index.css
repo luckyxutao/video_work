@@ -78,6 +78,10 @@
   * {
     @apply border-border outline-ring/50;
   }
+  html {
+    /* 始终为垂直滚动条预留空间，避免搜索筛选时内容增减导致页面左右晃动 */
+    scrollbar-gutter: stable;
+  }
   body {
     @apply bg-background text-foreground antialiased;
   }
