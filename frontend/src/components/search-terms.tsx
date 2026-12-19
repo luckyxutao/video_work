@@ -50,17 +50,49 @@ import type {
   TermSourceKind,
 } from "@/types"
 
-type SortKey = "name" | "recent_used"
+type SortKey = "similar" | "name" | "recent_used"
 type SourceFilter = "all" | TermSourceKind
 type CopyTarget = { id: string; term: string }
 type ColumnCount = 3 | 4 | 5 | 6
 
 const COLUMN_STORAGE_KEY = "search-terms-columns"
+const OPEN_URL_STORAGE_KEY = "search-terms-open-url"
 const GRID_COLUMNS: Record<ColumnCount, string> = {
   3: "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3",
   4: "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4",
   5: "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5",
   6: "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6",
+}
+
+function readOpenUrlTemplate(): string {
+  try {
+    return window.localStorage.getItem(OPEN_URL_STORAGE_KEY) ?? ""
+  } catch {
+    return ""
+  }
+}
+
+function buildSearchUrl(template: string, term: string): string | null {
+  const raw = template.trim()
+  if (!raw) return null
+  const encoded = encodeURIComponent(term)
+  let url = raw
+  if (raw.includes("{keyword}")) {
+    url = raw.split("{keyword}").join(encoded)
+  } else if (raw.includes("%s")) {
+    url = raw.split("%s").join(encoded)
+  } else if (/[?&=]$/.test(raw)) {
+    url = `${raw}${encoded}`
+  } else {
+    url = `${raw}${raw.includes("?") ? "&" : "?"}q=${encoded}`
+  }
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null
+    return parsed.toString()
+  } catch {
+    return null
+  }
 }
 
 function readColumnCount(): ColumnCount {
@@ -186,6 +218,202 @@ function cardHeatColor(useCount: number, maxCount: number): string | null {
   return CARD_HEAT_RAMP[index]
 }
 
+// --- Similarity grouping ---------------------------------------------------
+
+function termBigrams(text: string): Set<string> {
+  const compact = text.replace(/\s+/g, "")
+  const grams = new Set<string>()
+  if (compact.length < 2) return grams
+  for (let i = 0; i < compact.length - 1; i += 1) {
+    grams.add(compact.slice(i, i + 2))
+  }
+  return grams
+}
+
+// 相似词挨在一起：包含关系（如“手机 / 手机壳”）或共享任意二字词
+// （如“苹果手机 / 苹果电脑”共享“苹果”，“高清视频 / 视频下载”共享“视频”）。
+// 组内用加权贪心排序：优先把与已排词共享度最高的词放进来，并让只与某个
+// 核心词相关的词（如“苹果”之于“苹果手机”）紧贴在它旁边，避免共享同一关键词
+// 的一批词被其他无关词打散；组间按组内名称最小的词排序。
+function orderSimilarityCluster(
+  members: number[],
+  neighbors: Map<number, number>[],
+  terms: SearchTerm[],
+): number[] {
+  if (members.length <= 1) return members
+  const memberSet = new Set(members)
+  const degree = (index: number) => {
+    let sum = 0
+    for (const [other, weight] of neighbors[index]) {
+      if (memberSet.has(other)) sum += weight
+    }
+    return sum
+  }
+  let start = members[0]
+  let startDegree = -1
+  for (const index of members) {
+    const value = degree(index)
+    if (
+      value > startDegree ||
+      (value === startDegree &&
+        terms[index].term.localeCompare(terms[start].term, "zh-CN") < 0)
+    ) {
+      start = index
+      startDegree = value
+    }
+  }
+  const ordered = [start]
+  const remaining = new Set(members)
+  remaining.delete(start)
+  while (remaining.size > 0) {
+    let best = -1
+    let bestPlaced = -1
+    let bestLast = -1
+    const last = ordered[ordered.length - 1]
+    for (const index of remaining) {
+      let toPlaced = 0
+      const map = neighbors[index]
+      for (const [other, weight] of map) {
+        if (!remaining.has(other)) toPlaced += weight
+      }
+      const toLast = map.get(last) ?? 0
+      if (
+        toPlaced > bestPlaced ||
+        (toPlaced === bestPlaced && toLast > bestLast) ||
+        (toPlaced === bestPlaced &&
+          toLast === bestLast &&
+          (best === -1 ||
+            terms[index].term.localeCompare(terms[best].term, "zh-CN") < 0))
+      ) {
+        best = index
+        bestPlaced = toPlaced
+        bestLast = toLast
+      }
+    }
+    if (best === -1) break
+    remaining.delete(best)
+    ordered.push(best)
+  }
+  return ordered
+}
+
+function sortBySimilarity(terms: SearchTerm[]): SearchTerm[] {
+  const n = terms.length
+  if (n <= 1) return [...terms]
+  const parent = Array.from({ length: n }, (_, index) => index)
+  const find = (index: number): number => {
+    let root = index
+    while (parent[root] !== root) root = parent[root]
+    let cursor = index
+    while (parent[cursor] !== cursor) {
+      const next = parent[cursor]
+      parent[cursor] = root
+      cursor = next
+    }
+    return root
+  }
+  const union = (a: number, b: number) => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) parent[rb] = ra
+  }
+
+  const keys = terms.map((term) =>
+    (term.norm_term || term.term).toLowerCase().replace(/\s+/g, " "),
+  )
+  const grams = keys.map(termBigrams)
+  const neighbors: Map<number, number>[] = Array.from(
+    { length: n },
+    () => new Map<number, number>(),
+  )
+  const addEdge = (a: number, b: number, weight: number) => {
+    if (a === b) return
+    const current = neighbors[a].get(b) ?? 0
+    if (weight > current) {
+      neighbors[a].set(b, weight)
+      neighbors[b].set(a, weight)
+    }
+  }
+
+  // 共享二字词：统计每对词共享的 bigram 数
+  const gramIndex = new Map<string, number[]>()
+  grams.forEach((set, index) => {
+    for (const gram of set) {
+      const bucket = gramIndex.get(gram)
+      if (bucket) bucket.push(index)
+      else gramIndex.set(gram, [index])
+    }
+  })
+  const pairShared = new Map<string, number>()
+  for (const bucket of gramIndex.values()) {
+    if (bucket.length < 2) continue
+    for (let a = 0; a < bucket.length; a += 1) {
+      for (let b = a + 1; b < bucket.length; b += 1) {
+        const left = Math.min(bucket[a], bucket[b])
+        const right = Math.max(bucket[a], bucket[b])
+        const pairKey = `${left}:${right}`
+        pairShared.set(pairKey, (pairShared.get(pairKey) ?? 0) + 1)
+      }
+    }
+  }
+  for (const [pairKey, shared] of pairShared) {
+    if (shared <= 0) continue
+    const [left, right] = pairKey.split(":").map(Number)
+    union(left, right)
+    addEdge(left, right, shared)
+  }
+
+  // 包含关系：通过子串查表找出「某词是另一个词的子串」
+  const keyIndex = new Map<string, number[]>()
+  keys.forEach((key, index) => {
+    if (!key) return
+    const bucket = keyIndex.get(key)
+    if (bucket) bucket.push(index)
+    else keyIndex.set(key, [index])
+  })
+  keys.forEach((key, index) => {
+    if (!key) return
+    for (let start = 0; start < key.length; start += 1) {
+      for (let end = start + 1; end <= key.length; end += 1) {
+        if (start === 0 && end === key.length) continue
+        const sub = key.slice(start, end).trim()
+        if (!sub) continue
+        const hits = keyIndex.get(sub)
+        if (!hits) continue
+        for (const hit of hits) {
+          if (hit === index) continue
+          union(index, hit)
+          addEdge(index, hit, 2)
+        }
+      }
+    }
+  })
+
+  const groups = new Map<number, number[]>()
+  for (let index = 0; index < n; index += 1) {
+    const root = find(index)
+    const group = groups.get(root)
+    if (group) group.push(index)
+    else groups.set(root, [index])
+  }
+  const clusters = Array.from(groups.values())
+    .map((members) => {
+      let minName = terms[members[0]].term
+      for (const index of members) {
+        const name = terms[index].term
+        if (name.localeCompare(minName, "zh-CN") < 0) minName = name
+      }
+      return {
+        ordered: orderSimilarityCluster(members, neighbors, terms),
+        minName,
+      }
+    })
+    .sort((a, b) => a.minName.localeCompare(b.minName, "zh-CN"))
+  return clusters.flatMap((cluster) =>
+    cluster.ordered.map((index) => terms[index]),
+  )
+}
+
 // --- Page ------------------------------------------------------------------
 
 function FilterPill({
@@ -223,6 +451,7 @@ function TermRow({
   term,
   highlighted,
   maxUseCount,
+  openMode,
   onCopy,
   onEdit,
   onDelete,
@@ -230,6 +459,7 @@ function TermRow({
   term: SearchTerm
   highlighted: boolean
   maxUseCount: number
+  openMode: boolean
   onCopy: (term: SearchTerm) => void
   onEdit: (term: SearchTerm) => void
   onDelete: (term: SearchTerm) => void
@@ -264,7 +494,7 @@ function TermRow({
       style={heat && !highlighted ? { backgroundColor: heat } : undefined}
     >
       <span
-        title={`${term.term}\n点击卡片复制该词`}
+        title={`${term.term}\n${openMode ? "点击打开链接" : "点击复制该词"}`}
         className="min-w-0 shrink truncate text-left text-sm font-medium"
       >
         {term.term}
@@ -328,9 +558,19 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
 
   const [search, setSearch] = useState("")
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all")
-  const [sort, setSort] = useState<SortKey>("name")
+  const [sort, setSort] = useState<SortKey>("similar")
   const [columns, setColumns] = useState<ColumnCount>(readColumnCount)
+  const [urlTemplate, setUrlTemplate] = useState<string>(readOpenUrlTemplate)
   const [highlightId, setHighlightId] = useState<string | null>(null)
+
+  function changeUrlTemplate(next: string) {
+    setUrlTemplate(next)
+    try {
+      window.localStorage.setItem(OPEN_URL_STORAGE_KEY, next)
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   function changeColumns(next: ColumnCount) {
     setColumns(next)
@@ -381,19 +621,11 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
     }
   }, [])
 
-  const handleCopyTerm = useCallback(
-    async (target: CopyTarget) => {
-      const ok = await copyToClipboard(target.term)
-      if (!ok) {
-        toast.error("复制失败，请手动复制")
-        return
-      }
+  const recordUse = useCallback(
+    async (target: CopyTarget): Promise<number | null> => {
       const now = Date.now()
       const last = lastCountedRef.current.get(target.id) ?? 0
-      if (now - last < 1000) {
-        toast.success(`已复制「${target.term}」`)
-        return
-      }
+      if (now - last < 1000) return null
       lastCountedRef.current.set(target.id, now)
       try {
         const result = await api.useSearchTerm(target.id)
@@ -407,15 +639,59 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
               }
             : previous,
         )
-        toast.success(`已复制「${target.term}」`, {
-          description: `今日已使用 ${result.today_count} 次`,
-        })
+        return result.today_count
       } catch (error) {
         lastCountedRef.current.delete(target.id)
         toast.error(errorMessage(error, "记录使用次数失败"))
+        return null
       }
     },
     [],
+  )
+
+  const handleCopyTerm = useCallback(
+    async (target: CopyTarget) => {
+      const ok = await copyToClipboard(target.term)
+      if (!ok) {
+        toast.error("复制失败，请手动复制")
+        return
+      }
+      const todayCount = await recordUse(target)
+      toast.success(
+        `已复制「${target.term}」`,
+        todayCount != null
+          ? { description: `今日已使用 ${todayCount} 次` }
+          : undefined,
+      )
+    },
+    [recordUse],
+  )
+
+  const handleOpenTerm = useCallback(
+    async (term: SearchTerm) => {
+      const template = urlTemplate.trim()
+      if (!template) {
+        await handleCopyTerm(term)
+        return
+      }
+      const url = buildSearchUrl(template, term.term)
+      if (!url) {
+        toast.error("链接模板格式不正确", {
+          description:
+            "请输入 https:// 开头的链接，可用 {keyword} 表示搜索词，例如 https://www.google.com/search?q={keyword}",
+        })
+        return
+      }
+      window.open(url, "_blank", "noopener,noreferrer")
+      const todayCount = await recordUse(term)
+      toast.success(
+        `已打开「${term.term}」`,
+        todayCount != null
+          ? { description: `今日已使用 ${todayCount} 次` }
+          : undefined,
+      )
+    },
+    [urlTemplate, handleCopyTerm, recordUse],
   )
 
   const reload = useCallback(() => refreshAll(), [refreshAll])
@@ -487,16 +763,32 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
     () => data?.terms.filter((term) => term.archived_at === null) ?? [],
     [data],
   )
+  // 相似度只跟词条文本有关：只在增删改词条时重算，点击复制导致的次数变化不触发
+  const similarityKey = useMemo(
+    () =>
+      activeTerms
+        .map((term) => `${term.id}:${term.norm_term}`)
+        .join("\u0001"),
+    [activeTerms],
+  )
+  const similarTerms = useMemo(
+    () => sortBySimilarity(activeTerms),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [similarityKey],
+  )
+
   const filteredTerms = useMemo(() => {
     if (!data) return []
     const query = search.trim().toLowerCase()
-    const filtered = activeTerms.filter((term) => {
+    const base = sort === "similar" ? similarTerms : activeTerms
+    const filtered = base.filter((term) => {
       if (sourceFilter !== "all" && !term.sources.includes(sourceFilter)) {
         return false
       }
       if (!query) return true
       return `${term.term}\n${term.note}`.toLowerCase().includes(query)
     })
+    if (sort === "similar") return filtered
     const sorted = [...filtered]
     sorted.sort((a, b) => {
       if (sort === "recent_used") {
@@ -507,7 +799,7 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
       return a.term.localeCompare(b.term, "zh-CN")
     })
     return sorted
-  }, [data, activeTerms, search, sourceFilter, sort])
+  }, [data, activeTerms, similarTerms, search, sourceFilter, sort])
 
   const maxUseCount = useMemo(
     () => activeTerms.reduce((max, term) => Math.max(max, term.use_count), 0),
@@ -641,6 +933,7 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="similar">按相似度</SelectItem>
                     <SelectItem value="name">按名称</SelectItem>
                     <SelectItem value="recent_used">按最近使用</SelectItem>
                   </SelectContent>
@@ -669,6 +962,32 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
                   ))}
                 </div>
               </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="shrink-0 text-xs text-muted-foreground">
+                点击打开链接（可选）
+              </span>
+              <Input
+                value={urlTemplate}
+                onChange={(event) => changeUrlTemplate(event.target.value)}
+                placeholder="如 https://www.google.com/search?q={keyword}，{keyword} 会替换为搜索词；留空则点击复制"
+                className="h-8 min-w-[240px] flex-1 font-mono text-xs"
+                spellCheck={false}
+                aria-label="点击卡片打开的搜索链接模板"
+              />
+              {urlTemplate && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-7 shrink-0 text-muted-foreground"
+                  onClick={() => changeUrlTemplate("")}
+                  title="清空模板（点击卡片恢复为复制）"
+                  aria-label="清空链接模板"
+                >
+                  <X className="size-3.5" />
+                </Button>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <FilterPill
@@ -722,7 +1041,8 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
                   term={term}
                   highlighted={highlightId === term.id}
                   maxUseCount={maxUseCount}
-                  onCopy={(item) => void handleCopyTerm(item)}
+                  openMode={Boolean(urlTemplate.trim())}
+                  onCopy={(item) => void handleOpenTerm(item)}
                   onEdit={openEdit}
                   onDelete={setDeleteTarget}
                 />
