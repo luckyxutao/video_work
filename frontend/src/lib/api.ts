@@ -279,6 +279,13 @@ export const api = {
     }),
   getSearchTermStats: (days: number) =>
     request<SearchTermStats>(`/api/search-terms/stats?days=${days}`),
+  resetSearchTermUsage: () =>
+    request<{
+      ok: boolean
+      usage_rows: number
+      total_count: number
+      reset_terms: number
+    }>("/api/search-terms/usage/clear", { method: "POST" }),
 }
 
 function withFilename(path: string, filename?: string): string {

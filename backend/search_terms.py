@@ -425,6 +425,31 @@ class SearchTermStore:
             finally:
                 conn.close()
 
+    def clear_usage(self) -> dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    row = conn.execute(
+                        "SELECT COUNT(*), COALESCE(SUM(count), 0) FROM usage_daily"
+                    ).fetchone()
+                    reset_terms = conn.execute(
+                        "SELECT COUNT(*) FROM terms "
+                        "WHERE use_count > 0 OR last_used_at IS NOT NULL"
+                    ).fetchone()[0]
+                    conn.execute("DELETE FROM usage_daily")
+                    conn.execute(
+                        "UPDATE terms SET use_count = 0, last_used_at = NULL"
+                    )
+                return {
+                    "ok": True,
+                    "usage_rows": row[0],
+                    "total_count": row[1],
+                    "reset_terms": reset_terms,
+                }
+            finally:
+                conn.close()
+
     def restore(self, term_id: str) -> dict[str, Any]:
         now = time.time()
         with self._lock:
@@ -856,6 +881,11 @@ def search_term_stats(days: int = Query(default=182, ge=1, le=366)) -> dict[str,
         return search_term_store.stats(days)
     except ValueError as exc:
         raise _http_error(exc)
+
+
+@router.post("/usage/clear")
+def clear_search_term_usage() -> dict[str, Any]:
+    return search_term_store.clear_usage()
 
 
 @router.patch("/{term_id}")
