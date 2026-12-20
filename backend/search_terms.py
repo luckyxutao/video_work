@@ -73,7 +73,31 @@ CREATE TABLE IF NOT EXISTS usage_daily (
   PRIMARY KEY (term_id, date)
 );
 CREATE INDEX IF NOT EXISTS idx_usage_daily_date ON usage_daily(date);
+
+CREATE TABLE IF NOT EXISTS todos (
+  id            TEXT PRIMARY KEY,
+  title         TEXT NOT NULL,
+  note          TEXT NOT NULL DEFAULT '',
+  due_date      TEXT,
+  done          INTEGER NOT NULL DEFAULT 0,
+  created_at    REAL NOT NULL,
+  updated_at    REAL NOT NULL,
+  completed_at  REAL
+);
+CREATE INDEX IF NOT EXISTS idx_todos_done ON todos(done);
 """
+
+
+MAX_TODO_TITLE_LEN = 200
+MAX_TODO_NOTE_LEN = 2000
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class _Unset:
+    pass
+
+
+UNSET = _Unset()
 
 
 class DuplicateTerm(Exception):
@@ -783,6 +807,208 @@ class SearchTermStore:
 
 search_term_store = SearchTermStore()
 
+
+# --- Todo list -------------------------------------------------------------
+
+def normalize_todo_title(raw: str) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("待办标题格式不正确")
+    title = re.sub(r"\s+", " ", raw).strip()
+    if not title:
+        raise ValueError("待办标题不能为空")
+    if any(ord(ch) < 32 or 127 <= ord(ch) < 160 for ch in title):
+        raise ValueError("待办标题不能包含控制字符")
+    if len(title) > MAX_TODO_TITLE_LEN:
+        raise ValueError(f"待办标题不能超过 {MAX_TODO_TITLE_LEN} 个字符")
+    return title
+
+
+def clean_todo_note(raw: str) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("待办备注格式不正确")
+    note = raw.strip()
+    if len(note) > MAX_TODO_NOTE_LEN:
+        raise ValueError(f"待办备注不能超过 {MAX_TODO_NOTE_LEN} 个字符")
+    return note
+
+
+def normalize_due_date(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("截止日期格式不正确")
+    text = raw.strip()
+    if text == "":
+        return None
+    if not _DATE_RE.match(text):
+        raise ValueError("截止日期格式应类似 2026-12-31")
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        raise ValueError("截止日期不是有效日期") from None
+
+
+class TodoStore:
+    def __init__(self, db_path: Path = DB_PATH) -> None:
+        self._path = db_path
+        self._lock = threading.RLock()
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executescript(SCHEMA)
+                conn.commit()
+            finally:
+                conn.close()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._path, timeout=15)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    @staticmethod
+    def _row_to_todo(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "title": row["title"],
+            "note": row["note"],
+            "due_date": row["due_date"],
+            "done": bool(row["done"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "completed_at": row["completed_at"],
+        }
+
+    @staticmethod
+    def _sort_key(todo: dict[str, Any]) -> tuple[Any, ...]:
+        if todo["done"]:
+            return (1, 0, -(todo["completed_at"] or todo["updated_at"]), -todo["created_at"])
+        due = todo["due_date"]
+        return (0, 0 if due else 1, due or "", -todo["created_at"])
+
+    def _single_todo(self, conn: sqlite3.Connection, todo_id: str) -> dict[str, Any]:
+        row = conn.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
+        if row is None:
+            raise KeyError(todo_id)
+        return self._row_to_todo(row)
+
+    def list_todos(self) -> dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM todos").fetchall()
+            finally:
+                conn.close()
+        todos = [self._row_to_todo(row) for row in rows]
+        todos.sort(key=self._sort_key)
+        return {
+            "todos": todos,
+            "summary": {
+                "total": len(todos),
+                "active": sum(1 for todo in todos if not todo["done"]),
+                "done": sum(1 for todo in todos if todo["done"]),
+            },
+        }
+
+    def create_todo(
+        self,
+        title: str,
+        note: str = "",
+        due_date: str | None = None,
+    ) -> dict[str, Any]:
+        clean_title = normalize_todo_title(title)
+        clean_note = clean_todo_note(note)
+        clean_due = normalize_due_date(due_date)
+        now = time.time()
+        todo_id = uuid.uuid4().hex[:12]
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        "INSERT INTO todos (id, title, note, due_date, done, "
+                        "created_at, updated_at, completed_at) "
+                        "VALUES (?, ?, ?, ?, 0, ?, ?, NULL)",
+                        (todo_id, clean_title, clean_note, clean_due, now, now),
+                    )
+                return self._single_todo(conn, todo_id)
+            finally:
+                conn.close()
+
+    def update_todo(
+        self,
+        todo_id: str,
+        title: str | None = None,
+        note: str | None = None,
+        due_date: str | None | _Unset = UNSET,
+        done: bool | None = None,
+    ) -> dict[str, Any]:
+        if title is None and note is None and isinstance(due_date, _Unset) and done is None:
+            raise ValueError("没有需要修改的内容")
+        clean_title = normalize_todo_title(title) if title is not None else None
+        clean_note = clean_todo_note(note) if note is not None else None
+        clean_due = None if isinstance(due_date, _Unset) else normalize_due_date(due_date)
+        now = time.time()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    row = conn.execute(
+                        "SELECT * FROM todos WHERE id = ?", (todo_id,)
+                    ).fetchone()
+                    if row is None:
+                        raise KeyError(todo_id)
+                    new_title = clean_title if clean_title is not None else row["title"]
+                    new_note = clean_note if clean_note is not None else row["note"]
+                    new_due = row["due_date"] if isinstance(due_date, _Unset) else clean_due
+                    was_done = bool(row["done"])
+                    if done is None:
+                        new_done = row["done"]
+                        completed_at = row["completed_at"]
+                    elif done:
+                        new_done = 1
+                        completed_at = row["completed_at"] if was_done else now
+                    else:
+                        new_done = 0
+                        completed_at = None
+                    conn.execute(
+                        "UPDATE todos SET title = ?, note = ?, due_date = ?, done = ?, "
+                        "updated_at = ?, completed_at = ? WHERE id = ?",
+                        (new_title, new_note, new_due, new_done, now, completed_at, todo_id),
+                    )
+                return self._single_todo(conn, todo_id)
+            finally:
+                conn.close()
+
+    def delete_todo(self, todo_id: str) -> dict[str, bool]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    row = conn.execute(
+                        "SELECT id FROM todos WHERE id = ?", (todo_id,)
+                    ).fetchone()
+                    if row is None:
+                        raise KeyError(todo_id)
+                    conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
+                return {"ok": True}
+            finally:
+                conn.close()
+
+    def clear_completed(self) -> dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    cursor = conn.execute("DELETE FROM todos WHERE done = 1")
+                return {"ok": True, "deleted": cursor.rowcount}
+            finally:
+                conn.close()
+
+
+todo_store = TodoStore()
+
 # --- HTTP API --------------------------------------------------------------
 
 router = APIRouter(prefix="/api/search-terms", tags=["search-terms"])
@@ -814,7 +1040,20 @@ class PasteCommitPayload(BaseModel):
     selected: list[str] | None = None
 
 
-def _http_error(exc: Exception) -> HTTPException:
+class TodoPayload(BaseModel):
+    title: str
+    note: str = ""
+    due_date: str | None = None
+
+
+class TodoUpdatePayload(BaseModel):
+    title: str | None = None
+    note: str | None = None
+    due_date: str | None = None
+    done: bool | None = None
+
+
+def _http_error(exc: Exception, not_found: str = "搜索词不存在") -> HTTPException:
     if isinstance(exc, DuplicateTerm):
         return HTTPException(
             status_code=409,
@@ -827,7 +1066,7 @@ def _http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, ArchivedTerm):
         return HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, KeyError):
-        return HTTPException(status_code=404, detail="搜索词不存在")
+        return HTTPException(status_code=404, detail=not_found)
     return HTTPException(status_code=400, detail=str(exc))
 
 
@@ -886,6 +1125,51 @@ def search_term_stats(days: int = Query(default=182, ge=1, le=366)) -> dict[str,
 @router.post("/usage/clear")
 def clear_search_term_usage() -> dict[str, Any]:
     return search_term_store.clear_usage()
+
+
+@router.get("/todos")
+def list_todos() -> dict[str, Any]:
+    return todo_store.list_todos()
+
+
+@router.post("/todos", status_code=201)
+def create_todo(payload: TodoPayload) -> dict[str, Any]:
+    try:
+        return todo_store.create_todo(payload.title, payload.note, payload.due_date)
+    except ValueError as exc:
+        raise _http_error(exc)
+
+
+@router.post("/todos/clear-completed")
+def clear_completed_todos() -> dict[str, Any]:
+    return todo_store.clear_completed()
+
+
+@router.patch("/todos/{todo_id}")
+def update_todo(todo_id: str, payload: TodoUpdatePayload) -> dict[str, Any]:
+    due_date: str | None | _Unset = (
+        payload.due_date
+        if "due_date" in payload.model_fields_set
+        else UNSET
+    )
+    try:
+        return todo_store.update_todo(
+            todo_id,
+            title=payload.title,
+            note=payload.note,
+            due_date=due_date,
+            done=payload.done,
+        )
+    except (ValueError, KeyError) as exc:
+        raise _http_error(exc, not_found="待办不存在")
+
+
+@router.delete("/todos/{todo_id}")
+def delete_todo(todo_id: str) -> dict[str, Any]:
+    try:
+        return todo_store.delete_todo(todo_id)
+    except KeyError as exc:
+        raise _http_error(exc, not_found="待办不存在")
 
 
 @router.patch("/{term_id}")

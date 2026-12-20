@@ -13,6 +13,8 @@ import type {
   SearchTermStats,
   SubtitleJobSnapshot,
   TaskSnapshot,
+  Todo,
+  TodoListResponse,
   UseTermResponse,
   VideoInfo,
 } from "@/types"
@@ -286,6 +288,40 @@ export const api = {
       total_count: number
       reset_terms: number
     }>("/api/search-terms/usage/clear", { method: "POST" }),
+  listTodos: () => request<TodoListResponse>("/api/search-terms/todos"),
+  createTodo: (payload: {
+    title: string
+    note?: string
+    due_date?: string | null
+  }) =>
+    request<Todo>("/api/search-terms/todos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  updateTodo: (
+    id: string,
+    payload: {
+      title?: string
+      note?: string
+      due_date?: string | null
+      done?: boolean
+    },
+  ) =>
+    request<Todo>(`/api/search-terms/todos/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  deleteTodo: (id: string) =>
+    request<{ ok: boolean }>(`/api/search-terms/todos/${id}`, {
+      method: "DELETE",
+    }),
+  clearCompletedTodos: () =>
+    request<{ ok: boolean; deleted: number }>(
+      "/api/search-terms/todos/clear-completed",
+      { method: "POST" },
+    ),
 }
 
 function withFilename(path: string, filename?: string): string {

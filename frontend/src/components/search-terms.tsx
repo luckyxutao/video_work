@@ -9,6 +9,7 @@ import {
 import {
   Check,
   ClipboardPaste,
+  ListTodo,
   Loader2,
   Pencil,
   Plus,
@@ -40,6 +41,7 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { TodoListPanel } from "@/components/todo-list"
 import { ApiError, api } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import type {
@@ -552,6 +554,66 @@ function TermRow({
 }
 
 export function SearchTermsPage({ active }: { active?: boolean }) {
+  const [tab, setTab] = useState<"terms" | "todos">("terms")
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <h2 className="text-lg font-semibold">搜索词管理</h2>
+          <p className="text-xs text-muted-foreground">
+            {tab === "terms"
+              ? "集中保存用过的搜索词，点击词条即复制或打开链接，并记录使用次数；时间久了也不怕忘。"
+              : "记录待办事项，支持勾选完成、截止日期与备注；数据与搜索词保存在一起。"}
+          </p>
+        </div>
+        <div
+          className="flex items-center rounded-md border p-0.5"
+          role="tablist"
+          aria-label="搜索词模块"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "terms"}
+            onClick={() => setTab("terms")}
+            className={cn(
+              "flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors",
+              tab === "terms"
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Search className="size-3.5" />
+            搜索词
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "todos"}
+            onClick={() => setTab("todos")}
+            className={cn(
+              "flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors",
+              tab === "todos"
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <ListTodo className="size-3.5" />
+            TodoList
+          </button>
+        </div>
+      </div>
+      <div className={cn(tab !== "terms" && "hidden")}>
+        <SearchTermsPanel active={Boolean(active) && tab === "terms"} />
+      </div>
+      <div className={cn(tab !== "todos" && "hidden")}>
+        <TodoListPanel active={Boolean(active) && tab === "todos"} />
+      </div>
+    </div>
+  )
+}
+
+function SearchTermsPanel({ active }: { active?: boolean }) {
   const [data, setData] = useState<SearchTermListResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -818,50 +880,42 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h2 className="text-lg font-semibold">搜索词管理</h2>
-          <p className="text-xs text-muted-foreground">
-            集中保存用过的搜索词，点击词条即复制或打开链接，并记录使用次数；时间久了也不怕忘。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button onClick={openCreate}>
-            <Plus className="size-4" />
-            手动新增
-          </Button>
-          <Button variant="outline" onClick={() => setPasteOpen(true)}>
-            <ClipboardPaste className="size-4" />
-            批量粘贴
-          </Button>
-          <Button
-            variant="outline"
-            disabled
-            title="后续版本支持：导入关键词分析结果"
-          >
-            <Upload className="size-4" />
-            导入分析数据
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-muted-foreground"
-            onClick={() => setResetOpen(true)}
-            title="清空所有搜索词的使用次数与最近使用时间"
-          >
-            <RotateCcw className="size-3.5" />
-            重置使用数据
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => void refreshAll()}
-            title="刷新"
-            aria-label="刷新"
-          >
-            <RefreshCw className="size-4" />
-          </Button>
-        </div>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button onClick={openCreate}>
+          <Plus className="size-4" />
+          手动新增
+        </Button>
+        <Button variant="outline" onClick={() => setPasteOpen(true)}>
+          <ClipboardPaste className="size-4" />
+          批量粘贴
+        </Button>
+        <Button
+          variant="outline"
+          disabled
+          title="后续版本支持：导入关键词分析结果"
+        >
+          <Upload className="size-4" />
+          导入分析数据
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-muted-foreground"
+          onClick={() => setResetOpen(true)}
+          title="清空所有搜索词的使用次数与最近使用时间"
+        >
+          <RotateCcw className="size-3.5" />
+          重置使用数据
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={() => void refreshAll()}
+          title="刷新"
+          aria-label="刷新"
+        >
+          <RefreshCw className="size-4" />
+        </Button>
       </div>
 
       {loading ? (

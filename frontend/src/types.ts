@@ -269,3 +269,25 @@ export interface UseTermResponse {
   today_count: number
   term: SearchTerm
 }
+
+export interface Todo {
+  id: string
+  title: string
+  note: string
+  due_date: string | null
+  done: boolean
+  created_at: number
+  updated_at: number
+  completed_at: number | null
+}
+
+export interface TodoSummary {
+  total: number
+  active: number
+  done: number
+}
+
+export interface TodoListResponse {
+  todos: Todo[]
+  summary: TodoSummary
+}
