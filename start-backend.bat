@@ -72,13 +72,17 @@ set "VIDEO_WORK_API_PORT=%PORT%"
 
 echo [start] Backend  : http://127.0.0.1:%PORT%  (max concurrency %VIDEO_WORK_MAX_CONCURRENCY%)
 echo [start] Frontend : http://localhost:%FRONTEND_PORT%
-echo         Close each new window to stop that service.
-start "Video Work Backend" /d "%BACKEND_DIR%" "%VENV_PY%" -m uvicorn main:app --port %PORT%
-start "Video Work Frontend" /d "%FRONTEND_DIR%" cmd /c "npm run dev"
-
-if /i "%~1"=="--open" (
-    start "" /b powershell -NoProfile -Command "Start-Sleep -Seconds 3; Start-Process 'http://localhost:%FRONTEND_PORT%'"
+echo         Close each tab to stop that service.
+where wt >nul 2>nul
+if errorlevel 1 (
+    start "Video Work Backend" /d "%BACKEND_DIR%" "%VENV_PY%" -m uvicorn main:app --port %PORT%
+    start "Video Work Frontend" /d "%FRONTEND_DIR%" cmd /c "npm run dev"
+) else (
+    wt new-tab --title "Video Work Backend" -d "%BACKEND_DIR%" "%VENV_PY%" -m uvicorn main:app --port %PORT% ; new-tab --title "Video Work Frontend" -d "%FRONTEND_DIR%" cmd /c "npm run dev"
 )
+
+rem ---- open browser once the frontend responds ----
+start "" /b powershell -NoProfile -Command "$url = 'http://localhost:%FRONTEND_PORT%'; for ($i = 0; $i -lt 60; $i++) { try { $null = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 1; break } catch { Start-Sleep -Milliseconds 500 } }; Start-Process $url"
 
 popd
 exit /b 0

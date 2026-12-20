@@ -540,7 +540,7 @@ function TermRow({
       {term.use_count > 0 && (
         <span
           className="pointer-events-none absolute -top-1.5 -right-1.5 rounded-full bg-white/95 px-1.5 py-px text-[10px] leading-4 font-semibold text-slate-600 tabular-nums shadow-sm ring-1 ring-black/[0.06]"
-          title={`累计复制 ${term.use_count} 次 · 最近使用 ${formatWhen(
+          title={`累计使用 ${term.use_count} 次 · 最近使用 ${formatWhen(
             term.last_used_at,
           )}`}
         >
@@ -763,7 +763,8 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
     () => data?.terms.filter((term) => term.archived_at === null) ?? [],
     [data],
   )
-  // 相似度只跟词条文本有关：只在增删改词条时重算，点击复制导致的次数变化不触发
+  // 相似度只跟词条文本有关：只在增删改词条时重算排序（只存 id 顺序），
+  // 点击导致的次数变化仍取最新的词条数据，避免卡片上的用量停留在旧值。
   const similarityKey = useMemo(
     () =>
       activeTerms
@@ -771,11 +772,18 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
         .join("\u0001"),
     [activeTerms],
   )
-  const similarTerms = useMemo(
-    () => sortBySimilarity(activeTerms),
+  const similarOrder = useMemo(
+    () => sortBySimilarity(activeTerms).map((term) => term.id),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [similarityKey],
   )
+  const similarTerms = useMemo(() => {
+    const byId = new Map(activeTerms.map((term) => [term.id, term]))
+    return similarOrder.flatMap((id) => {
+      const term = byId.get(id)
+      return term ? [term] : []
+    })
+  }, [similarOrder, activeTerms])
 
   const filteredTerms = useMemo(() => {
     if (!data) return []
@@ -814,7 +822,7 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
         <div className="space-y-1">
           <h2 className="text-lg font-semibold">搜索词管理</h2>
           <p className="text-xs text-muted-foreground">
-            集中保存用过的搜索词，点击词条即复制并记录当天使用；时间久了也不怕忘。
+            集中保存用过的搜索词，点击词条即复制或打开链接，并记录使用次数；时间久了也不怕忘。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -839,7 +847,7 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
             size="sm"
             className="text-muted-foreground"
             onClick={() => setResetOpen(true)}
-            title="清空所有搜索词的复制次数与最近使用时间"
+            title="清空所有搜索词的使用次数与最近使用时间"
           >
             <RotateCcw className="size-3.5" />
             重置使用数据
@@ -1079,7 +1087,7 @@ export function SearchTermsPage({ active }: { active?: boolean }) {
           <DialogHeader>
             <DialogTitle>重置使用数据</DialogTitle>
             <DialogDescription>
-              将清空所有搜索词的复制次数与最近使用时间（卡片热力底色全部恢复为白底），词条本身保留。此操作无法恢复。
+              将清空所有搜索词的使用次数与最近使用时间（卡片热力底色全部恢复为白底），词条本身保留。此操作无法恢复。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

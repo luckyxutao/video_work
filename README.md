@@ -103,15 +103,14 @@ cd ../backend && .venv/Scripts/python.exe -m uvicorn main:app --port 8000
 双击根目录的 `start-backend.bat`，或在终端里运行：
 
 ```bash
-./start-backend.bat        # 同时启动后端 :8000 和前端 :5173（各一个窗口）
-./start-backend.bat --open # 启动后自动打开浏览器
+./start-backend.bat        # 同时启动后端 :8000 和前端 :5173（Windows Terminal 同一窗口两个标签页），就绪后自动打开浏览器
 ```
 
 - 脚本会先结束本项目已有的前后端进程再重启，正在下载的任务会自动续传；只匹配本项目路径下的进程，不影响其他程序。
 - 首次运行会自动创建 `backend/.venv` 并安装后端依赖；`frontend/node_modules` 不存在时自动执行 `npm install`。
 - 后端默认端口 `8000`，可用 `PORT` 修改，例如 Git Bash：`PORT=8001 ./start-backend.bat`；前端固定 `5173`，Vite 代理会自动跟随 `PORT`。
 - 同时下载任务数默认 4，可用 `VIDEO_WORK_MAX_CONCURRENCY` 覆盖（范围 1–16）。
-- 前端地址是 http://localhost:5173，关闭两个新窗口即停止对应服务。
+- 前端地址是 http://localhost:5173，关闭对应标签页即停止该服务；未安装 Windows Terminal 时回退为两个独立窗口。
 
 ## ffmpeg
 
