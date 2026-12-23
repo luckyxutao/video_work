@@ -288,6 +288,13 @@ export const api = {
       total_count: number
       reset_terms: number
     }>("/api/search-terms/usage/clear", { method: "POST" }),
+  exportSearchTermsUrl: () => "/api/search-terms/export",
+  getSearchTermsBackupStatus: () =>
+    request<{
+      last_backup_at: number | null
+      interval_days: number
+      due: boolean
+    }>("/api/search-terms/export/status"),
   listTodos: () => request<TodoListResponse>("/api/search-terms/todos"),
   createTodo: (payload: {
     title: string

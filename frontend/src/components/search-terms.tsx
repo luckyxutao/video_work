@@ -7,8 +7,11 @@ import {
   type FormEvent,
 } from "react"
 import {
+  AlertTriangle,
   Check,
   ClipboardPaste,
+  Download,
+  History,
   ListTodo,
   Loader2,
   Pencil,
@@ -173,6 +176,21 @@ async function copyToClipboard(text: string): Promise<boolean> {
       return false
     }
   }
+}
+
+function formatBackupTime(ts: number): string {
+  const date = new Date(ts * 1000)
+  const mm = String(date.getMonth() + 1).padStart(2, "0")
+  const dd = String(date.getDate()).padStart(2, "0")
+  const hh = String(date.getHours()).padStart(2, "0")
+  const mi = String(date.getMinutes()).padStart(2, "0")
+  return `${date.getFullYear()}-${mm}-${dd} ${hh}:${mi}`
+}
+
+function backupAgeLabel(ts: number): string {
+  const days = Math.floor((Date.now() / 1000 - ts) / 86400)
+  if (days <= 0) return "今天"
+  return `${days} 天前`
 }
 
 function formatWhen(ts: number | null): string {
@@ -650,21 +668,31 @@ function SearchTermsPanel({ active }: { active?: boolean }) {
   const [deleting, setDeleting] = useState(false)
   const [resetOpen, setResetOpen] = useState(false)
   const [resetting, setResetting] = useState(false)
+  const [backupStatus, setBackupStatus] = useState<{
+    last_backup_at: number | null
+    interval_days: number
+    due: boolean
+  } | null>(null)
 
   const searchRef = useRef<HTMLInputElement>(null)
   const lastCountedRef = useRef<Map<string, number>>(new Map())
   const highlightTimerRef = useRef<number | null>(null)
 
   const refreshAll = useCallback(async () => {
-    try {
-      const list = await api.listSearchTerms()
-      setData(list)
+    const [listResult, statusResult] = await Promise.allSettled([
+      api.listSearchTerms(),
+      api.getSearchTermsBackupStatus(),
+    ])
+    if (listResult.status === "fulfilled") {
+      setData(listResult.value)
       setLoadError(null)
-    } catch (error) {
-      setLoadError(errorMessage(error, "加载搜索词失败"))
-    } finally {
-      setLoading(false)
+    } else {
+      setLoadError(errorMessage(listResult.reason, "加载搜索词失败"))
     }
+    if (statusResult.status === "fulfilled") {
+      setBackupStatus(statusResult.value)
+    }
+    setLoading(false)
   }, [])
 
   useEffect(() => {
@@ -757,6 +785,22 @@ function SearchTermsPanel({ active }: { active?: boolean }) {
   )
 
   const reload = useCallback(() => refreshAll(), [refreshAll])
+
+  function handleExport() {
+    const link = document.createElement("a")
+    link.href = api.exportSearchTermsUrl()
+    link.rel = "noopener"
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    const now = Date.now() / 1000
+    setBackupStatus((previous) => ({
+      last_backup_at: now,
+      interval_days: previous?.interval_days ?? 7,
+      due: false,
+    }))
+    toast.success("已开始下载搜索词备份")
+  }
 
   function openCreate() {
     setEditingTerm(null)
@@ -889,6 +933,10 @@ function SearchTermsPanel({ active }: { active?: boolean }) {
           <ClipboardPaste className="size-4" />
           批量粘贴
         </Button>
+        <Button variant="outline" onClick={handleExport}>
+          <Download className="size-4" />
+          导出备份
+        </Button>
         <Button
           variant="outline"
           disabled
@@ -917,6 +965,26 @@ function SearchTermsPanel({ active }: { active?: boolean }) {
           <RefreshCw className="size-4" />
         </Button>
       </div>
+
+      {backupStatus &&
+        (backupStatus.due ? (
+          <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+            <p>
+              {backupStatus.last_backup_at
+                ? `搜索词已超过 ${backupStatus.interval_days} 天未备份（上次备份：${formatBackupTime(backupStatus.last_backup_at)}），建议点击「导出备份」保存一份。`
+                : "还没有备份过搜索词，建议每周点击「导出备份」保存一份。"}
+            </p>
+          </div>
+        ) : (
+          backupStatus.last_backup_at !== null && (
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <History className="size-3.5" />
+              最近备份：{formatBackupTime(backupStatus.last_backup_at)}（
+              {backupAgeLabel(backupStatus.last_backup_at)}）
+            </p>
+          )
+        ))}
 
       {loading ? (
         <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">

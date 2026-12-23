@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 from paths import DATA_DIR
@@ -74,6 +75,11 @@ CREATE TABLE IF NOT EXISTS usage_daily (
 );
 CREATE INDEX IF NOT EXISTS idx_usage_daily_date ON usage_daily(date);
 
+CREATE TABLE IF NOT EXISTS app_meta (
+  key    TEXT PRIMARY KEY,
+  value  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS todos (
   id            TEXT PRIMARY KEY,
   title         TEXT NOT NULL,
@@ -90,6 +96,8 @@ CREATE INDEX IF NOT EXISTS idx_todos_done ON todos(done);
 
 MAX_TODO_TITLE_LEN = 200
 MAX_TODO_NOTE_LEN = 2000
+BACKUP_INTERVAL_DAYS = 7
+BACKUP_META_KEY = "search_terms_last_backup_at"
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -686,6 +694,85 @@ class SearchTermStore:
             finally:
                 conn.close()
 
+    def record_backup(self) -> float:
+        now = time.time()
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        "INSERT INTO app_meta (key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (BACKUP_META_KEY, str(now)),
+                    )
+            finally:
+                conn.close()
+        return now
+
+    def backup_status(self) -> dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT value FROM app_meta WHERE key = ?",
+                    (BACKUP_META_KEY,),
+                ).fetchone()
+            finally:
+                conn.close()
+        last_backup_at: float | None = None
+        if row is not None:
+            try:
+                last_backup_at = float(row["value"])
+            except (TypeError, ValueError):
+                last_backup_at = None
+        due = (
+            last_backup_at is None
+            or time.time() - last_backup_at >= BACKUP_INTERVAL_DAYS * 86400
+        )
+        return {
+            "last_backup_at": last_backup_at,
+            "interval_days": BACKUP_INTERVAL_DAYS,
+            "due": due,
+        }
+
+    def export_payload(self) -> dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM terms").fetchall()
+                usage_rows = conn.execute(
+                    "SELECT term_id, date, count FROM usage_daily "
+                    "ORDER BY term_id, date"
+                ).fetchall()
+            finally:
+                conn.close()
+
+        usage_by_term: dict[str, list[dict[str, Any]]] = {}
+        for row in usage_rows:
+            usage_by_term.setdefault(row["term_id"], []).append(
+                {"date": row["date"], "count": row["count"]}
+            )
+
+        terms: list[dict[str, Any]] = []
+        for row in sorted(rows, key=lambda r: (r["created_at"], r["term"])):
+            terms.append(
+                {
+                    "term": row["term"],
+                    "note": row["note"],
+                    "use_count": row["use_count"],
+                    "last_used_at": row["last_used_at"],
+                    "created_at": row["created_at"],
+                    "updated_at": row["updated_at"],
+                    "archived_at": row["archived_at"],
+                    "usage": usage_by_term.get(row["id"], []),
+                }
+            )
+        return {
+            "version": 1,
+            "exported_at": time.time(),
+            "terms": terms,
+        }
+
     def stats(self, days: int = 182) -> dict[str, Any]:
         if days < 7 or days > 366:
             raise ValueError("统计天数需在 7~366 之间")
@@ -1120,6 +1207,23 @@ def search_term_stats(days: int = Query(default=182, ge=1, le=366)) -> dict[str,
         return search_term_store.stats(days)
     except ValueError as exc:
         raise _http_error(exc)
+
+
+@router.get("/export/status")
+def search_terms_backup_status() -> dict[str, Any]:
+    return search_term_store.backup_status()
+
+
+@router.get("/export")
+def export_search_terms() -> Response:
+    payload = search_term_store.export_payload()
+    search_term_store.record_backup()
+    filename = time.strftime("search-terms-backup-%Y%m%d-%H%M.json")
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False, indent=2),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.post("/usage/clear")

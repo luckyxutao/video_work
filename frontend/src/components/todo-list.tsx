@@ -9,6 +9,7 @@ import {
 import {
   CalendarDays,
   Check,
+  Clock,
   Loader2,
   Pencil,
   Plus,
@@ -48,6 +49,18 @@ function localDateString(date = new Date()): string {
   const month = String(date.getMonth() + 1).padStart(2, "0")
   const day = String(date.getDate()).padStart(2, "0")
   return `${year}-${month}-${day}`
+}
+
+function formatAddedAt(ts: number): string {
+  const date = new Date(ts * 1000)
+  const now = new Date()
+  const mm = String(date.getMonth() + 1).padStart(2, "0")
+  const dd = String(date.getDate()).padStart(2, "0")
+  const hh = String(date.getHours()).padStart(2, "0")
+  const mi = String(date.getMinutes()).padStart(2, "0")
+  return date.getFullYear() === now.getFullYear()
+    ? `${mm}-${dd} ${hh}:${mi}`
+    : `${date.getFullYear()}-${mm}-${dd} ${hh}:${mi}`
 }
 
 function sortTodos(todos: Todo[]): Todo[] {
@@ -581,18 +594,27 @@ function TodoRow({
             {todo.note}
           </p>
         )}
-        {due && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {due && (
+            <span
+              title={`截止日期：${todo.due_date}`}
+              className={cn(
+                "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium",
+                due.className,
+              )}
+            >
+              <CalendarDays className="size-3" />
+              {due.label}
+            </span>
+          )}
           <span
-            title={`截止日期：${todo.due_date}`}
-            className={cn(
-              "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium",
-              due.className,
-            )}
+            title={`添加时间：${new Date(todo.created_at * 1000).toLocaleString()}`}
+            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
           >
-            <CalendarDays className="size-3" />
-            {due.label}
+            <Clock className="size-3" />
+            添加于 {formatAddedAt(todo.created_at)}
           </span>
-        )}
+        </div>
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
         <Button

@@ -650,6 +650,7 @@ export default function App() {
               <Input
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
+                onFocus={(event) => event.currentTarget.select()}
                 placeholder="粘贴新链接，添加下载任务…"
                 className="sm:flex-1"
               />
