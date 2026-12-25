@@ -506,7 +506,7 @@ function TermRow({
         }
       }}
       className={cn(
-        "relative flex h-9 cursor-pointer items-center gap-2 rounded-xl border bg-card px-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all duration-200 outline-none hover:-translate-y-px hover:shadow-[0_8px_18px_-10px_rgba(15,23,42,0.22)] focus-visible:ring-2 focus-visible:ring-ring",
+        "group relative flex h-9 cursor-pointer items-center gap-2 rounded-xl border bg-card px-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all duration-200 outline-none hover:-translate-y-px hover:shadow-[0_8px_18px_-10px_rgba(15,23,42,0.22)] focus-visible:ring-2 focus-visible:ring-ring",
         heat && "border-black/[0.06]",
         highlighted &&
           "border-primary/60 bg-accent/70 ring-1 ring-primary/40",
@@ -529,7 +529,7 @@ function TermRow({
       ) : (
         <span className="min-w-0 flex-1" />
       )}
-      <span className="-mr-1 flex shrink-0 items-center gap-0.5">
+      <span className="-mr-1 hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex">
         <Button
           size="icon"
           variant="ghost"
