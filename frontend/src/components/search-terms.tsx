@@ -52,11 +52,32 @@ import type {
   PastePreviewResponse,
   SearchTerm,
   SearchTermListResponse,
-  TermSourceKind,
 } from "@/types"
 
 type SortKey = "similar" | "name" | "recent_used"
-type SourceFilter = "all" | TermSourceKind
+type TimeFilter =
+  | "all"
+  | "1d"
+  | "2d"
+  | "3d"
+  | "4d"
+  | "5d"
+  | "6d"
+  | "7d"
+  | "14d"
+  | "30d"
+
+const TIME_FILTERS: { key: Exclude<TimeFilter, "all">; label: string; days: number }[] = [
+  { key: "1d", label: "1天内", days: 1 },
+  { key: "2d", label: "2天内", days: 2 },
+  { key: "3d", label: "3天内", days: 3 },
+  { key: "4d", label: "4天内", days: 4 },
+  { key: "5d", label: "5天内", days: 5 },
+  { key: "6d", label: "6天内", days: 6 },
+  { key: "7d", label: "7天内", days: 7 },
+  { key: "14d", label: "14天内", days: 14 },
+  { key: "30d", label: "30天内", days: 30 },
+]
 type CopyTarget = { id: string; term: string }
 type ColumnCount = 3 | 4 | 5 | 6
 
@@ -110,31 +131,6 @@ function readColumnCount(): ColumnCount {
     // ignore storage errors
   }
   return 5
-}
-
-const SOURCE_ORDER: TermSourceKind[] = ["manual", "paste", "analysis"]
-const SOURCE_META: Record<
-  TermSourceKind,
-  { label: string; dot: string; className: string }
-> = {
-  manual: {
-    label: "手动输入",
-    dot: "#5b82c4",
-    className:
-      "border-transparent bg-white/60 text-slate-600 ring-1 ring-inset ring-black/[0.05] dark:bg-white/10 dark:text-slate-300",
-  },
-  paste: {
-    label: "批量粘贴",
-    dot: "#4a9e8c",
-    className:
-      "border-transparent bg-white/60 text-slate-600 ring-1 ring-inset ring-black/[0.05] dark:bg-white/10 dark:text-slate-300",
-  },
-  analysis: {
-    label: "分析导入",
-    dot: "#c4923f",
-    className:
-      "border-transparent bg-white/60 text-slate-600 ring-1 ring-inset ring-black/[0.05] dark:bg-white/10 dark:text-slate-300",
-  },
 }
 
 const PASTE_STATUS_META: Record<
@@ -224,7 +220,6 @@ const CARD_HEAT_RAMP = [
   "#fbb67c",
   "#f4a261",
 ]
-const CARD_HEAT_GRADIENT = `linear-gradient(90deg, ${CARD_HEAT_RAMP.join(", ")})`
 
 // 对数色阶：t = ln(1 + 次数) / ln(1 + 最大次数)，再映射到单色浅绿色阶。
 // 取对数压缩长尾，1 次、4 次、16 次能拉开明显深浅，同时不会被最高次数“拉平”。
@@ -637,7 +632,7 @@ function SearchTermsPanel({ active }: { active?: boolean }) {
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const [search, setSearch] = useState("")
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all")
+  const [timeFilter, setTimeFilter] = useState<TimeFilter>("all")
   const [sort, setSort] = useState<SortKey>("similar")
   const [columns, setColumns] = useState<ColumnCount>(readColumnCount)
   const [urlTemplate, setUrlTemplate] = useState<string>(readOpenUrlTemplate)
@@ -814,7 +809,7 @@ function SearchTermsPanel({ active }: { active?: boolean }) {
 
   function handleLocate(existingId: string, termText: string) {
     setSearch(termText)
-    setSourceFilter("all")
+    setTimeFilter("all")
     setHighlightId(existingId)
     if (highlightTimerRef.current !== null) {
       window.clearTimeout(highlightTimerRef.current)
@@ -895,8 +890,12 @@ function SearchTermsPanel({ active }: { active?: boolean }) {
     if (!data) return []
     const query = search.trim().toLowerCase()
     const base = sort === "similar" ? similarTerms : activeTerms
+    const timeRule = TIME_FILTERS.find((rule) => rule.key === timeFilter)
+    const cutoff = timeRule
+      ? Date.now() / 1000 - timeRule.days * 86400
+      : null
     const filtered = base.filter((term) => {
-      if (sourceFilter !== "all" && !term.sources.includes(sourceFilter)) {
+      if (cutoff !== null && term.created_at < cutoff) {
         return false
       }
       if (!query) return true
@@ -913,7 +912,31 @@ function SearchTermsPanel({ active }: { active?: boolean }) {
       return a.term.localeCompare(b.term, "zh-CN")
     })
     return sorted
-  }, [data, activeTerms, similarTerms, search, sourceFilter, sort])
+  }, [data, activeTerms, similarTerms, search, timeFilter, sort])
+
+  const timeFilterCounts = useMemo(() => {
+    const now = Date.now() / 1000
+    const counts: Record<TimeFilter, number> = {
+      all: activeTerms.length,
+      "1d": 0,
+      "2d": 0,
+      "3d": 0,
+      "4d": 0,
+      "5d": 0,
+      "6d": 0,
+      "7d": 0,
+      "14d": 0,
+      "30d": 0,
+    }
+    for (const term of activeTerms) {
+      for (const rule of TIME_FILTERS) {
+        if (term.created_at >= now - rule.days * 86400) {
+          counts[rule.key] += 1
+        }
+      }
+    }
+    return counts
+  }, [activeTerms])
 
   const maxUseCount = useMemo(
     () => activeTerms.reduce((max, term) => Math.max(max, term.use_count), 0),
@@ -1121,38 +1144,24 @@ function SearchTermsPanel({ active }: { active?: boolean }) {
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <FilterPill
-                active={sourceFilter === "all"}
-                label={`全部 ${data?.summary.total ?? 0}`}
-                onClick={() => setSourceFilter("all")}
+                active={timeFilter === "all"}
+                label={`全部 ${timeFilterCounts.all}`}
+                onClick={() => setTimeFilter("all")}
               />
-              {SOURCE_ORDER.map((kind) => {
-                const count = data?.summary.by_source[kind] ?? 0
+              {TIME_FILTERS.map((rule) => {
+                const count = timeFilterCounts[rule.key]
                 return (
                   <FilterPill
-                    key={kind}
-                    active={sourceFilter === kind}
-                    disabled={count === 0 && sourceFilter !== kind}
-                    label={`${SOURCE_META[kind].label} ${count}`}
-                    onClick={() => setSourceFilter(kind)}
+                    key={rule.key}
+                    active={timeFilter === rule.key}
+                    disabled={count === 0 && timeFilter !== rule.key}
+                    label={`${rule.label} ${count}`}
+                    onClick={() => setTimeFilter(rule.key)}
                   />
                 )
               })}
-              <span className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-                <span
-                  className="hidden items-center gap-1 sm:flex"
-                  title="对数色阶：按使用次数取对数映射到单色深浅，次数越多底色越深"
-                >
-                  底色越深 = 使用越多
-                  <span className="flex items-center gap-1" aria-hidden="true">
-                    <span>少</span>
-                    <span
-                      className="h-2.5 w-24 rounded-full ring-1 ring-black/10"
-                      style={{ background: CARD_HEAT_GRADIENT }}
-                    />
-                    <span>多</span>
-                  </span>
-                </span>
-                <span>共 {filteredTerms.length} 个</span>
+              <span className="ml-auto text-xs text-muted-foreground">
+                共 {filteredTerms.length} 个
               </span>
             </div>
           </div>
@@ -1161,7 +1170,7 @@ function SearchTermsPanel({ active }: { active?: boolean }) {
             <div className="rounded-lg border border-dashed py-10 text-center text-sm text-muted-foreground">
               {search.trim()
                 ? `没有匹配「${search.trim()}」的搜索词`
-                : "当前来源下还没有搜索词"}
+                : "当前筛选条件下还没有搜索词"}
             </div>
           ) : (
             <div className={cn("grid gap-2", GRID_COLUMNS[columns])}>
@@ -1404,7 +1413,7 @@ function TermFormDialog({
               id="search-term-input"
               value={text}
               onChange={(event) => setText(event.target.value)}
-              placeholder="例如：天气"
+              placeholder="例如：天气预报"
               autoFocus
               maxLength={MAX_TERM_LEN + 30}
             />
@@ -1629,7 +1638,7 @@ function PasteDialog({
             <Textarea
               value={text}
               onChange={(event) => changeText(event.target.value)}
-              placeholder={"每行一个搜索词，例如：\n天气\n风景名胜\n…"}
+              placeholder={"每行一个搜索词，例如：\n天气预报\n电影推荐\n…"}
               rows={7}
               className="font-mono text-xs"
               autoFocus
