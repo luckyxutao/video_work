@@ -12,7 +12,6 @@ import {
 import {
   Camera,
   Check,
-  Copy,
   Download,
   Globe,
   ImagePlus,
@@ -219,27 +218,6 @@ async function preparePreview(blob: Blob): Promise<Blob> {
     return blob
   } catch {
     return blob
-  }
-}
-
-async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    try {
-      const textarea = document.createElement("textarea")
-      textarea.value = text
-      textarea.style.position = "fixed"
-      textarea.style.opacity = "0"
-      document.body.appendChild(textarea)
-      textarea.select()
-      const ok = document.execCommand("copy")
-      textarea.remove()
-      return ok
-    } catch {
-      return false
-    }
   }
 }
 
@@ -460,15 +438,6 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
       toast.success("已删除")
     } catch (error) {
       toast.error(errorMessage(error, "删除失败"))
-    }
-  }
-
-  async function handleCopy(bookmark: Bookmark) {
-    const ok = await copyToClipboard(bookmark.url)
-    if (ok) {
-      toast.success("已复制链接", { description: bookmark.url })
-    } else {
-      toast.error("复制失败，请手动复制")
     }
   }
 
@@ -727,7 +696,6 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
                   onHoverStart={scheduleHover}
                   onHoverEnd={clearHover}
                   onTogglePin={(item) => void handleTogglePin(item)}
-                  onCopy={(item) => void handleCopy(item)}
                   onEdit={openEdit}
                   onDelete={(item) => void handleDelete(item)}
                 />
@@ -752,7 +720,6 @@ export function UrlManagerPage({ active }: { active?: boolean }) {
                   onHoverStart={scheduleHover}
                   onHoverEnd={clearHover}
                   onTogglePin={(item) => void handleTogglePin(item)}
-                  onCopy={(item) => void handleCopy(item)}
                   onEdit={openEdit}
                   onDelete={(item) => void handleDelete(item)}
                 />
@@ -846,7 +813,6 @@ function BookmarkRow({
   onHoverStart,
   onHoverEnd,
   onTogglePin,
-  onCopy,
   onEdit,
   onDelete,
 }: {
@@ -856,7 +822,6 @@ function BookmarkRow({
   onHoverStart: (bookmark: Bookmark, element: HTMLElement) => void
   onHoverEnd: () => void
   onTogglePin: (bookmark: Bookmark) => void
-  onCopy: (bookmark: Bookmark) => void
   onEdit: (bookmark: Bookmark) => void
   onDelete: (bookmark: Bookmark) => void
 }) {
@@ -930,16 +895,6 @@ function BookmarkRow({
           onClick={() => onTogglePin(bookmark)}
         >
           <Pin className={cn("size-3.5", bookmark.pinned && "fill-current")} />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          className="size-7 text-muted-foreground"
-          title="复制链接"
-          aria-label="复制链接"
-          onClick={() => onCopy(bookmark)}
-        >
-          <Copy className="size-3.5" />
         </Button>
         <Button
           size="icon"
